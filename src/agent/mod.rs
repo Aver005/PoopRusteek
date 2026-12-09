@@ -1,5 +1,6 @@
 pub mod continuation;
 mod redact;
+mod repeat_guard;
 mod retry;
 pub mod runner;
 pub mod stream;

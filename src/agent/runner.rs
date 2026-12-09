@@ -1,4 +1,5 @@
 use crate::agent::continuation::{MAX_CONTINUATIONS, continue_cut_off};
+use crate::agent::repeat_guard::RepeatGuard;
 use crate::agent::retry::{MAX_EMPTY_RESPONSE_RETRIES, MAX_MALFORMED_TOOL_RETRIES, RetryBudget};
 use crate::agent::stream::{StreamEnd, StreamOutcome, StreamVerdict, collect_stream};
 use crate::agent::tool_parser::{
@@ -44,6 +45,7 @@ pub async fn run_agent_loop(
     let mut collected_tool_calls = Vec::new();
     let mut retries = RetryBudget::default();
     let mut compaction = CompactionState::default();
+    let mut repeats = RepeatGuard::default();
     let catalog = ToolCatalog::snapshot(&tools, &mcp).await;
     let native_tools = native_tool_definitions(&provider, &tools, &mcp).await;
 
@@ -244,6 +246,7 @@ pub async fn run_agent_loop(
             &trace,
             &mut messages,
             &mut collected_tool_calls,
+            &mut repeats,
         )
         .await;
         retries.reset();
@@ -587,6 +590,24 @@ async fn prune_tool_output(
         return false; // Unknown window: the ladder stays off (invariant 12).
     };
     if snapshot.percent_used() < crate::context::PRUNE_TRIGGER_PERCENT {
+        return false;
+    }
+    // Правка истории сбивает кэш промпта у сервера: ради крох её не делаем, иначе
+    // при почти полном окне чистка шла на каждом шаге и каждый раз всё перечитывалось.
+    let victims = crate::context::prune::plan_prune(
+        messages,
+        protect_tokens(ctx, &snapshot),
+        &ctx.context.spill_dir,
+    );
+    let freed = crate::context::prune::freed_tokens(messages, &victims);
+    if freed < crate::context::prune::min_worthwhile_gain(snapshot.usable) {
+        debug_log::log(
+            "context.prune.skipped",
+            format!(
+                "conversation={} reason=small_gain freed_tokens={freed}",
+                ctx.conversation
+            ),
+        );
         return false;
     }
     clear_tool_bodies(ctx, &snapshot, messages).await

@@ -1,6 +1,7 @@
 //! Исполнение вызовов инструментов одного шага. Отделено от `runner.rs`:
 //! цикл меняется от политики повторов, а это — от новых мета-инструментов.
 
+use crate::agent::repeat_guard::{RepeatGuard, refusal_message};
 use crate::agent::tool_parser::ParsedToolCall;
 use crate::agent::trace::{StepTrace, ToolResultTrace};
 use crate::app::conversation::ConversationId;
@@ -47,6 +48,7 @@ pub(super) async fn run_tool_calls(
     trace: &StepTrace,
     messages: &mut Vec<ChatMessage>,
     collected: &mut Vec<ToolCallInfo>,
+    repeats: &mut RepeatGuard,
 ) {
     let total = calls.len();
     for (index, call) in calls.into_iter().enumerate() {
@@ -79,7 +81,14 @@ pub(super) async fn run_tool_calls(
             continue;
         }
 
-        let ToolOutcome { text, is_error } = execute_tool_call(call, ctx).await;
+        let ToolOutcome { text, is_error } = match repeats.refuses(&name, &arguments) {
+            Some(times) => ToolOutcome::failed(refusal_message(&name, times)),
+            None => {
+                let outcome = execute_tool_call(call, ctx).await;
+                repeats.record(&name, &arguments, &outcome.text);
+                outcome
+            }
+        };
         // Для большинства инструментов в ленту идёт выжимка: вывод бывает
         // огромным. Но у некоторых результат сам адресован человеку, и
         // обрезка съела бы всё, что в нём есть.
