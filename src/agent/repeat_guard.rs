@@ -4,6 +4,9 @@
 /// Сколько одинаковых ответов подряд терпим, прежде чем вмешаться.
 const SAME_RESULTS_ALLOWED: usize = 2;
 
+/// Столько отказов подряд — и ход останавливается: модель объяснений не слышит.
+const REFUSALS_BEFORE_STOP: usize = 5;
+
 /// Последний вызов хода, его ответ и длина серий одинаковых ответов.
 #[derive(Default)]
 pub(super) struct RepeatGuard {
@@ -13,6 +16,8 @@ pub(super) struct RepeatGuard {
     same_call: usize,
     /// Тот же ответ подряд, вызовы могут отличаться.
     same_result: usize,
+    /// Отказы подряд, без единого исполненного вызова между ними.
+    refusals: usize,
 }
 
 impl RepeatGuard {
@@ -23,6 +28,16 @@ impl RepeatGuard {
         .then_some(self.same_call)
     }
 
+    /// Отметить отказ: модель прислала вызов, который ей уже не исполнили.
+    pub(super) fn note_refusal(&mut self) {
+        self.refusals += 1;
+    }
+
+    /// Ход пора остановить: отказы подряд модель не останавливают.
+    pub(super) fn stuck(&self) -> bool {
+        self.refusals >= REFUSALS_BEFORE_STOP
+    }
+
     /// Запомнить исполненный вызов. `Some(n)` — ответ тот же, что у `n - 1` вызовов
     /// перед ним, хотя аргументы менялись: модель топчется на месте.
     pub(super) fn record(
@@ -31,6 +46,7 @@ impl RepeatGuard {
         arguments: &serde_json::Value,
         result: &str,
     ) -> Option<usize> {
+        self.refusals = 0;
         let key = call_key(name, arguments);
         let same_result = self.last_result.as_deref() == Some(result);
         let same_call = same_result && self.last_call.as_deref() == Some(key.as_str());
@@ -59,6 +75,13 @@ pub(super) fn no_progress_note(times: usize) -> String {
     format!(
         "\n\n[Note: the last {times} tool calls all returned exactly this output. Varying the \
         same search is not making progress — step back and try a different approach.]"
+    )
+}
+
+/// Причина остановки хода, который застрял на отказанных повторах.
+pub(super) fn stuck_message() -> String {
+    format!(
+        "Stopped: the model sent {REFUSALS_BEFORE_STOP} tool calls in a row that had already been refused         as exact repeats, so the turn was going nowhere."
     )
 }
 
@@ -115,6 +138,22 @@ mod tests {
             Some(3)
         );
         assert_eq!(guard.refuses("bash", &json!({"command": "grep d"})), None);
+    }
+
+    #[test]
+    fn repeated_refusals_stop_the_turn_and_a_real_call_resets_them() {
+        let mut guard = RepeatGuard::default();
+        for _ in 0..REFUSALS_BEFORE_STOP - 1 {
+            guard.note_refusal();
+        }
+        assert!(!guard.stuck());
+        guard.record("bash", &json!({"command": "ls"}), "a");
+        guard.note_refusal();
+        assert!(!guard.stuck());
+        for _ in 0..REFUSALS_BEFORE_STOP {
+            guard.note_refusal();
+        }
+        assert!(guard.stuck());
     }
 
     #[test]

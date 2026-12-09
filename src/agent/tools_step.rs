@@ -82,7 +82,10 @@ pub(super) async fn run_tool_calls(
         }
 
         let ToolOutcome { text, is_error } = match repeats.refuses(&name, &arguments) {
-            Some(times) => ToolOutcome::failed(refusal_message(&name, times)),
+            Some(times) => {
+                repeats.note_refusal();
+                ToolOutcome::failed(refusal_message(&name, times))
+            }
             None => {
                 let mut outcome = execute_tool_call(call, ctx).await;
                 if let Some(times) = repeats.record(&name, &arguments, &outcome.text) {

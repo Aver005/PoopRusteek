@@ -1,5 +1,5 @@
 use crate::agent::continuation::{MAX_CONTINUATIONS, continue_cut_off};
-use crate::agent::repeat_guard::RepeatGuard;
+use crate::agent::repeat_guard::{RepeatGuard, stuck_message};
 use crate::agent::retry::{MAX_EMPTY_RESPONSE_RETRIES, MAX_MALFORMED_TOOL_RETRIES, RetryBudget};
 use crate::agent::stream::{StreamEnd, StreamOutcome, StreamVerdict, collect_stream};
 use crate::agent::tool_parser::{
@@ -249,6 +249,13 @@ pub async fn run_agent_loop(
             &mut repeats,
         )
         .await;
+        if repeats.stuck() {
+            ctx.emit(AgentEvent::Failed(turn_failure(
+                &stuck_message(),
+                &collected_tool_calls,
+            )));
+            return;
+        }
         retries.reset();
         if !parse_errors.is_empty() {
             trace.malformed_beside_calls(handled.len(), &parse_errors);
