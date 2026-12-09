@@ -7,8 +7,39 @@ pub mod deepseek;
 pub mod failure;
 
 /// Сколько провайдер ждёт следующего байта ответа. Строго короче сторожа
-/// простоя хода (`agent::stream::STREAM_IDLE_TIMEOUT`), чтобы причину назвал он.
-pub const PROVIDER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+/// простоя хода (`agent::stream::idle_timeout`), чтобы причину назвал он.
+pub fn provider_read_timeout() -> std::time::Duration {
+    read_timeout_for(crate::agent::stream::idle_timeout())
+}
+
+/// На полминуты короче сторожа, но не меньше его половины: при коротком сроке
+/// вычитание оставило бы провайдеру ноль.
+fn read_timeout_for(idle: std::time::Duration) -> std::time::Duration {
+    idle.saturating_sub(std::time::Duration::from_secs(30))
+        .max(idle / 2)
+}
+
+#[cfg(test)]
+mod read_timeout_tests {
+    use super::read_timeout_for;
+    use std::time::Duration;
+
+    #[test]
+    fn the_provider_gives_up_before_the_turn_watchdog() {
+        assert_eq!(
+            read_timeout_for(Duration::from_secs(120)),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            read_timeout_for(Duration::from_secs(600)),
+            Duration::from_secs(570)
+        );
+        assert_eq!(
+            read_timeout_for(Duration::from_secs(40)),
+            Duration::from_secs(20)
+        );
+    }
+}
 #[cfg(test)]
 pub mod fake;
 pub mod gemini_client;

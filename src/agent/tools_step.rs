@@ -1,7 +1,7 @@
 //! Исполнение вызовов инструментов одного шага. Отделено от `runner.rs`:
 //! цикл меняется от политики повторов, а это — от новых мета-инструментов.
 
-use crate::agent::repeat_guard::{RepeatGuard, refusal_message};
+use crate::agent::repeat_guard::{RepeatGuard, no_progress_note, refusal_message};
 use crate::agent::tool_parser::ParsedToolCall;
 use crate::agent::trace::{StepTrace, ToolResultTrace};
 use crate::app::conversation::ConversationId;
@@ -84,8 +84,10 @@ pub(super) async fn run_tool_calls(
         let ToolOutcome { text, is_error } = match repeats.refuses(&name, &arguments) {
             Some(times) => ToolOutcome::failed(refusal_message(&name, times)),
             None => {
-                let outcome = execute_tool_call(call, ctx).await;
-                repeats.record(&name, &arguments, &outcome.text);
+                let mut outcome = execute_tool_call(call, ctx).await;
+                if let Some(times) = repeats.record(&name, &arguments, &outcome.text) {
+                    outcome.text.push_str(&no_progress_note(times));
+                }
                 outcome
             }
         };

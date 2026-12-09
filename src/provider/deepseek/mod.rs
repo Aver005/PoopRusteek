@@ -72,7 +72,7 @@ impl DeepseekProvider {
         // хода: тогда причину назовёт провайдер, а не «нет данных 120 с».
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            .read_timeout(crate::provider::PROVIDER_READ_TIMEOUT)
+            .read_timeout(crate::provider::provider_read_timeout())
             .build()?;
 
         let provider = Self {

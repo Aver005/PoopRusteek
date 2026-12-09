@@ -14,7 +14,7 @@ use super::routing;
 use super::tools::{BridgedReply, ToolBridge, flatten_history};
 use crate::agent::continuation::continue_cut_off;
 use crate::agent::stream::{
-    AFTER_STOP_GRACE, MAX_STREAM_BYTES, STREAM_IDLE_TIMEOUT, StreamVerdict, collect_stream,
+    AFTER_STOP_GRACE, MAX_STREAM_BYTES, StreamVerdict, collect_stream, idle_timeout,
     idle_timeout_message, oversized_stream_message,
 };
 use crate::config::ProviderProtocol;
@@ -908,7 +908,7 @@ impl Upstream {
 async fn await_first(upstream: &mut Upstream) -> Result<VecDeque<CompletionChunk>, UpstreamError> {
     let mut seen = VecDeque::new();
     loop {
-        match tokio::time::timeout(STREAM_IDLE_TIMEOUT, upstream.chunks.recv()).await {
+        match tokio::time::timeout(idle_timeout(), upstream.chunks.recv()).await {
             Err(_elapsed) => return Err(UpstreamError::idle()),
             Ok(Some(chunk)) => {
                 let decisive = !chunk.content.is_empty()
@@ -1068,7 +1068,7 @@ async fn drive_sse_bridge(
             None => {
                 let wait = match finish_seen {
                     Some(seen) => pump.usage_wait.saturating_sub(seen.elapsed()),
-                    None => STREAM_IDLE_TIMEOUT,
+                    None => idle_timeout(),
                 };
                 tokio::select! {
                     biased;

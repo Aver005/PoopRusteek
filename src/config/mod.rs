@@ -593,6 +593,10 @@ pub struct AgentConfig {
     pub rate_limit_per_minute: u32,
     #[serde(default = "default_agent_max_retries")]
     pub max_retries: i32,
+    /// How long a provider stream may stay silent, in seconds. A local model
+    /// reading a long prompt sends nothing for minutes; the default suits APIs.
+    #[serde(default = "default_agent_stream_idle_timeout_secs")]
+    pub stream_idle_timeout_secs: u64,
 }
 
 fn default_agent_max_steps_per_turn() -> usize {
@@ -615,6 +619,10 @@ fn default_agent_max_retries() -> i32 {
     0
 }
 
+fn default_agent_stream_idle_timeout_secs() -> u64 {
+    crate::agent::stream::STREAM_IDLE_TIMEOUT.as_secs()
+}
+
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
@@ -623,6 +631,7 @@ impl Default for AgentConfig {
             rate_limit_ms: default_agent_rate_limit_ms(),
             rate_limit_per_minute: default_agent_rate_limit_per_minute(),
             max_retries: default_agent_max_retries(),
+            stream_idle_timeout_secs: default_agent_stream_idle_timeout_secs(),
         }
     }
 }
@@ -1526,6 +1535,24 @@ mod tests {
         assert_eq!(parsed.agent.max_steps_per_turn, 256);
         assert_eq!(parsed.ui.theme, "default");
         assert_eq!(parsed.mcp.cache_ttl, 300);
+    }
+
+    #[test]
+    fn the_stream_silence_limit_defaults_to_two_minutes_and_can_be_raised() {
+        let parsed: Config = toml::from_str(
+            "[agent]
+max_retries = 1
+",
+        )
+        .unwrap();
+        assert_eq!(parsed.agent.stream_idle_timeout_secs, 120);
+        let parsed: Config = toml::from_str(
+            "[agent]
+stream_idle_timeout_secs = 600
+",
+        )
+        .unwrap();
+        assert_eq!(parsed.agent.stream_idle_timeout_secs, 600);
     }
 
     #[test]

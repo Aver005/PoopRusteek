@@ -193,6 +193,8 @@ fn main() -> Result<()> {
         }
     };
 
+    // Один срок на процесс: и ход, и `/serve` ждут поток одинаково долго.
+    agent::stream::set_idle_timeout(config.agent.stream_idle_timeout_secs);
     // Заметки о переносе данных и секретов показывает `App::new` один раз.
     startup_notices.append(&mut config.migration_notices);
     config.migration_notices = startup_notices;

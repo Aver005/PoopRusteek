@@ -14,11 +14,29 @@
 use crate::provider::failure::FailureClass;
 use crate::provider::{CompletionRequest, LLMProvider, ToolCall};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-/// How long a stream may stay silent before the turn is cancelled.
+/// How long a stream may stay silent before the turn is cancelled, unless
+/// `[agent] stream_idle_timeout_secs` says otherwise.
 pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The silence limit in force: a local model reading a long prompt sends
+/// nothing for minutes, so the config may raise it for the whole process.
+static IDLE_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(STREAM_IDLE_TIMEOUT.as_secs());
+
+/// Set the silence limit for this process. `0` keeps the current one.
+pub fn set_idle_timeout(secs: u64) {
+    if secs > 0 {
+        IDLE_TIMEOUT_SECS.store(secs, Ordering::Relaxed);
+    }
+}
+
+/// The silence limit every stream reader uses.
+pub fn idle_timeout() -> Duration {
+    Duration::from_secs(IDLE_TIMEOUT_SECS.load(Ordering::Relaxed))
+}
 
 /// Hard cap on the accumulated stream text. Real turns are bounded by
 /// `max_tokens` (tens of KB); this only exists so a broken or hostile
@@ -34,7 +52,7 @@ pub(crate) const AFTER_STOP_GRACE: Duration = Duration::from_secs(5);
 pub fn idle_timeout_message() -> String {
     format!(
         "no data from the provider for {}s",
-        STREAM_IDLE_TIMEOUT.as_secs()
+        idle_timeout().as_secs()
     )
 }
 
@@ -48,7 +66,7 @@ pub fn oversized_stream_message() -> String {
 
 /// How the spawned `complete_stream` task ended.
 pub enum StreamEnd {
-    /// No chunk arrived within [`STREAM_IDLE_TIMEOUT`]; the stream task was
+    /// No chunk arrived within [`idle_timeout`]; the stream task was
     /// aborted. `text` holds whatever arrived before the stall.
     IdleTimeout,
     /// The provider task returned `Ok(())`. Note this alone does not mean a
@@ -104,7 +122,7 @@ pub enum StreamVerdict {
     /// Закрылся штатно, но не по своей воле: кончились токены (`length`),
     /// сработал фильтр. Ответ есть и он годен — просто неполный.
     Finished(String),
-    /// Данных не было [`STREAM_IDLE_TIMEOUT`].
+    /// Данных не было [`idle_timeout`].
     IdleTimeout,
     /// Закрылся чисто, но без stop — провайдер ушёл посреди ответа.
     ClosedWithoutStop,
@@ -174,7 +192,7 @@ async fn collect(
     // сломанный эндпоинт мог бы лить их без границы.
     let mut tool_call_bytes = 0usize;
     loop {
-        match tokio::time::timeout(STREAM_IDLE_TIMEOUT, rx.recv()).await {
+        match tokio::time::timeout(idle_timeout(), rx.recv()).await {
             Err(_) => {
                 return StreamOutcome {
                     text,

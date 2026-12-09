@@ -235,7 +235,7 @@ impl<P: CompatProtocol> CompatClient<P> {
         // становится понятной ошибкой (`redirect_failure`), ключ не уходит.
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
-            .read_timeout(crate::provider::PROVIDER_READ_TIMEOUT)
+            .read_timeout(crate::provider::provider_read_timeout())
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(AppError::Http)?;
