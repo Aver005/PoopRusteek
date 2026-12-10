@@ -179,6 +179,7 @@ impl ApiBackend {
             model: account.model.clone().unwrap_or_default(),
             protocol,
             tools: account.tool_protocol(),
+            keep_reasoning: false,
         };
         Ok(Self {
             shared: Arc::new(Shared {

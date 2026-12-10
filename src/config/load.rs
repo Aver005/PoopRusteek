@@ -1321,6 +1321,7 @@ model = \"m\"
             model: "m".into(),
             protocol: Default::default(),
             tools: Default::default(),
+            keep_reasoning: false,
         });
         config.ui.theme = "y".into();
         save_now(&config).unwrap();

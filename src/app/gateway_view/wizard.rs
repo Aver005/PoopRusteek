@@ -487,6 +487,7 @@ impl AccountWizard {
                 model: self.model.buffer.trim().to_string(),
                 protocol,
                 tools: crate::config::ToolProtocol::default(),
+                keep_reasoning: false,
             },
             secret_id,
         })

@@ -121,6 +121,7 @@ mod tests {
             model: "m1".into(),
             protocol: ProviderProtocol::Openai,
             tools: Default::default(),
+            keep_reasoning: false,
         }
     }
 

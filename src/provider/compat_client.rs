@@ -191,6 +191,8 @@ pub(crate) struct CompatClient<P: CompatProtocol> {
     model: String,
     /// Запись объявляет инструменты родным протоколом (`tools = "native"`).
     native_tools: bool,
+    /// Запись просит отдавать модели её рассуждения обратно (`keep_reasoning = true`).
+    keep_reasoning: bool,
     /// Заголовки лимитов последнего ответа; общие для форков одного аккаунта.
     limits: Arc<Mutex<Option<RateLimitHeaders>>>,
     /// Просить ли расход в потоке. Падает в `false`, когда сервер отверг параметр.
@@ -245,6 +247,7 @@ impl<P: CompatProtocol> CompatClient<P> {
             api_key: entry.api_key.clone(),
             model: entry.model.clone(),
             native_tools: entry.tools == crate::config::ToolProtocol::Native,
+            keep_reasoning: entry.keep_reasoning,
             limits: Arc::new(Mutex::new(None)),
             stream_usage: Arc::new(AtomicBool::new(true)),
             _protocol: PhantomData,
@@ -422,6 +425,10 @@ impl<P: CompatProtocol> LLMProvider for CompatClient<P> {
         self.native_tools
     }
 
+    fn keeps_reasoning(&self) -> bool {
+        self.keep_reasoning
+    }
+
     fn rate_limits(&self) -> Option<RateLimitHeaders> {
         self.limits.lock().ok().and_then(|slot| slot.clone())
     }
@@ -434,6 +441,7 @@ impl<P: CompatProtocol> LLMProvider for CompatClient<P> {
             api_key: self.api_key.clone(),
             model: self.model.clone(),
             native_tools: self.native_tools,
+            keep_reasoning: self.keep_reasoning,
             limits: Arc::clone(&self.limits),
             stream_usage: Arc::clone(&self.stream_usage),
             _protocol: PhantomData,

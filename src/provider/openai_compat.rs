@@ -315,7 +315,8 @@ pub struct Delta {
     pub content: Option<String>,
     /// Streaming half of [`ChatCompletionMessage::reasoning_content`] — the
     /// live chain-of-thought deltas, routed here by [`ReasoningStreamSplitter`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Часть серверов (свежий vLLM) называет поле `reasoning`.
+    #[serde(default, alias = "reasoning", skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<WireToolCall>>,
@@ -550,6 +551,9 @@ pub fn request_to_openai(request: &CompletionRequest) -> serde_json::Value {
             if let Some(name) = &message.name {
                 object["name"] = serde_json::json!(name);
             }
+            if let Some(reasoning) = &message.reasoning {
+                object["reasoning_content"] = serde_json::json!(reasoning);
+            }
             messages.push(object);
             continue;
         }
@@ -565,6 +569,13 @@ pub fn request_to_openai(request: &CompletionRequest) -> serde_json::Value {
         });
         if let Some(name) = &message.name {
             object["name"] = serde_json::json!(name);
+        }
+        if let Some(reasoning) = message
+            .reasoning
+            .as_ref()
+            .filter(|_| message.role == Role::Assistant)
+        {
+            object["reasoning_content"] = serde_json::json!(reasoning);
         }
         messages.push(object);
     }
@@ -1305,6 +1316,40 @@ mod tests {
         assert_eq!(wire["tools"][0]["type"], "function");
         assert_eq!(wire["tools"][0]["function"]["name"], "read_file");
         assert_eq!(wire["tools"][0]["function"]["parameters"]["type"], "object");
+    }
+
+    /// Сохранённые рассуждения уходят полем `reasoning_content` — и у шага с вызовами,
+    /// и у обычного ответа. Без них поля нет вовсе: DeepSeek API его отвергает.
+    #[test]
+    fn stored_reasoning_goes_back_as_reasoning_content() {
+        let mut step = ChatMessage::assistant("");
+        step.reasoning = Some("check the file first".to_string());
+        step.tool_calls = vec![ToolCall {
+            id: "call_1".to_string(),
+            name: "read_file".to_string(),
+            arguments: serde_json::json!({"path": "a"}),
+            provider_state: None,
+        }];
+        let mut answer = ChatMessage::assistant("done");
+        answer.reasoning = Some("all good".to_string());
+        let wire = request_to_openai(&CompletionRequest {
+            messages: vec![
+                ChatMessage::user("hi"),
+                step,
+                ChatMessage::tool("call_1", "text"),
+                answer,
+                ChatMessage::assistant("plain"),
+            ],
+            tools: Vec::new(),
+            model: "m".to_string(),
+            temperature: 0.0,
+            max_tokens: 16,
+            stream: false,
+        });
+        let messages = wire["messages"].as_array().unwrap();
+        assert_eq!(messages[1]["reasoning_content"], "check the file first");
+        assert_eq!(messages[3]["reasoning_content"], "all good");
+        assert!(messages[4].get("reasoning_content").is_none(), "{wire}");
     }
 
     /// Ассистентское сообщение с `tool_calls` и отвечающий на него

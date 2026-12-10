@@ -231,6 +231,9 @@ pub async fn run_agent_loop(
 
         let mut assistant = ChatMessage::assistant(&visible_text);
         assistant.tool_calls = native_calls.clone();
+        if provider.keeps_reasoning() {
+            assistant.reasoning = crate::provider::openai_compat::split_reasoning(&raw).0;
+        }
         messages.push(assistant);
         // Закрываем сообщение всегда: событие и прикрепляет вызовы к копии
         // приложения, и решает, пустышка ли это. Раньше здесь был сброс,

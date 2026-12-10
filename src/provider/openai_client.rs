@@ -31,6 +31,8 @@ pub struct OpenAiStreamState {
     /// Уже был отдан терминальный чанк с `finish_reason` — `[DONE]` после
     /// него не должен слать вызовы повторно.
     finished: bool,
+    /// Открыт блок `<thinking>`: сервер шлёт рассуждения (`reasoning_content`).
+    thinking: bool,
 }
 
 impl OpenAiStreamState {
@@ -90,6 +92,32 @@ impl OpenAiStreamState {
     fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
+
+    /// Текст дельты для агента. Рассуждения сервера идут блоком `<thinking>`, как у DeepSeek:
+    /// разбор вызовов его пропускает, а раннер забирает его в историю (`keep_reasoning`).
+    fn route_text(&mut self, reasoning: &str, answer: &str, closing: bool) -> String {
+        let mut out = String::new();
+        if !reasoning.is_empty() {
+            if !std::mem::replace(&mut self.thinking, true) {
+                out.push_str("<thinking>");
+            }
+            // Закрывающий тег или `<tool_use>` внутри рассуждения рвали бы блок.
+            out.push_str(
+                &reasoning
+                    .replace("</think", "</ think")
+                    .replace("<tool_use>", "< tool_use>"),
+            );
+        }
+        if (closing || !answer.is_empty()) && std::mem::take(&mut self.thinking) {
+            out.push_str(
+                "</thinking>
+
+",
+            );
+        }
+        out.push_str(answer);
+        out
+    }
 }
 
 /// `LLMProvider` over any OpenAI-compatible endpoint.
@@ -147,7 +175,7 @@ impl CompatProtocol for OpenAiProtocol {
             // вызовы всё же собрались, поднимаем их сейчас, иначе теряются.
             if !state.finished && state.has_pending() {
                 emit(CompletionChunk {
-                    content: String::new(),
+                    content: state.route_text("", "", true),
                     tool_calls: state.assembled(),
                     finish_reason: Some("tool_calls".to_string()),
                     usage: None,
@@ -183,11 +211,13 @@ impl CompatProtocol for OpenAiProtocol {
         for fragment in choice.delta.tool_calls.iter().flatten() {
             state.merge(fragment);
         }
+        let reasoning = choice.delta.reasoning_content.unwrap_or_default();
+        let answer = choice.delta.content.unwrap_or_default();
         match choice.finish_reason {
             Some(finish_reason) => {
                 state.finished = true;
                 emit(CompletionChunk {
-                    content: choice.delta.content.unwrap_or_default(),
+                    content: state.route_text(&reasoning, &answer, true),
                     tool_calls: state.assembled(),
                     finish_reason: Some(finish_reason),
                     usage,
@@ -197,7 +227,7 @@ impl CompatProtocol for OpenAiProtocol {
                 // Текстовые дельты поднимаются как раньше — по одной на
                 // payload, даже пустые (роль-объявляющий первый чанк).
                 emit(CompletionChunk {
-                    content: choice.delta.content.unwrap_or_default(),
+                    content: state.route_text(&reasoning, &answer, false),
                     tool_calls: Vec::new(),
                     finish_reason: None,
                     usage,
@@ -377,6 +407,53 @@ mod tests {
         assert_eq!(last.finish_reason.as_deref(), Some("tool_calls"));
         assert_eq!(last.tool_calls.len(), 1);
         assert_eq!(last.tool_calls[0].id, "call_1");
+    }
+
+    /// Рассуждения сервера (`reasoning_content`, у свежего vLLM — `reasoning`) идут
+    /// блоком `<thinking>`, который закрывается перед ответом.
+    #[test]
+    fn streamed_reasoning_becomes_a_thinking_block_before_the_answer() {
+        let payloads = [
+            delta_chunk_payload(serde_json::json!({"reasoning_content": "plan"}), None),
+            delta_chunk_payload(serde_json::json!({"reasoning": " more"}), None),
+            delta_chunk_payload(serde_json::json!({"content": "Answer"}), None),
+            delta_chunk_payload(serde_json::json!({}), Some("stop")),
+        ];
+        let text: String = run_payloads(&payloads)
+            .into_iter()
+            .map(|chunk| chunk.content)
+            .collect();
+        assert_eq!(
+            text,
+            "<thinking>plan more</thinking>
+
+Answer"
+        );
+    }
+
+    /// Рассуждения и сразу вызов без текста: блок закрывается в терминальном чанке.
+    #[test]
+    fn reasoning_before_a_tool_call_is_closed_by_the_finish_chunk() {
+        let payloads = [
+            delta_chunk_payload(
+                serde_json::json!({"reasoning_content": "read it </think> now"}),
+                None,
+            ),
+            delta_chunk_payload(
+                serde_json::json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}]}),
+                None,
+            ),
+            delta_chunk_payload(serde_json::json!({}), Some("tool_calls")),
+        ];
+        let chunks = run_payloads(&payloads);
+        let text: String = chunks.iter().map(|chunk| chunk.content.as_str()).collect();
+        assert_eq!(
+            text,
+            "<thinking>read it </ think> now</thinking>
+
+"
+        );
+        assert_eq!(chunks.last().unwrap().tool_calls.len(), 1);
     }
 
     /// Аргументы, которые после склейки не парсятся как JSON — сохраняются

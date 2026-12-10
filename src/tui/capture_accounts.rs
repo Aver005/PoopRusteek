@@ -305,6 +305,7 @@ pub(super) fn accounts_off(base: AppState, config: &mut Config) -> AppState {
             model: model.into(),
             protocol: Default::default(),
             tools: Default::default(),
+            keep_reasoning: false,
         });
     }
     config.active_provider = Some("ollama".into());

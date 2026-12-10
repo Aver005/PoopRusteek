@@ -442,6 +442,10 @@ pub struct ProviderEntry {
     /// см. `ToolProtocol`.
     #[serde(default)]
     pub tools: ToolProtocol,
+    /// Отдавать модели её прошлые рассуждения полем `reasoning_content` (протокол
+    /// `openai`). Нужно Qwen4 и похожим; DeepSeek API такое поле отвергает — по умолчанию выключено.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_reasoning: bool,
 }
 
 impl std::fmt::Debug for ProviderEntry {
@@ -453,6 +457,7 @@ impl std::fmt::Debug for ProviderEntry {
             .field("model", &self.model)
             .field("protocol", &self.protocol)
             .field("tools", &self.tools)
+            .field("keep_reasoning", &self.keep_reasoning)
             .finish()
     }
 }
@@ -1467,6 +1472,7 @@ mod tests {
             model: "qwen".to_string(),
             protocol: ProviderProtocol::default(),
             tools: Default::default(),
+            keep_reasoning: false,
         });
         assert_eq!(config.active_model(), "deepseek-chat");
         config.active_provider = Some("lmstudio".to_string());
@@ -1693,6 +1699,34 @@ mod tool_protocol_tests {
         assert_eq!(entry.tools, ToolProtocol::Native);
         let text = toml::to_string(&entry).unwrap();
         assert!(text.contains("tools = \"native\""), "{text}");
+    }
+
+    /// Рассуждения обратно — только явным выбором; старые записи их не шлют.
+    #[test]
+    fn keep_reasoning_is_explicit_and_round_trips() {
+        let old: ProviderEntry = toml::from_str(
+            "name = \"x\"
+base_url = \"http://h/v1\"
+model = \"m\"
+",
+        )
+        .unwrap();
+        assert!(!old.keep_reasoning);
+        assert!(!toml::to_string(&old).unwrap().contains("keep_reasoning"));
+        let entry: ProviderEntry = toml::from_str(
+            "name = \"x\"
+base_url = \"http://h/v1\"
+model = \"m\"
+keep_reasoning = true
+",
+        )
+        .unwrap();
+        assert!(entry.keep_reasoning);
+        assert!(
+            toml::to_string(&entry)
+                .unwrap()
+                .contains("keep_reasoning = true")
+        );
     }
 
     /// `--data-dir` пишется до `chdir` в рабочую папку сценария, поэтому путь

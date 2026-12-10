@@ -112,6 +112,7 @@ pub fn parse_quick_add(raw: &str, config: &Config) -> Result<ProviderEntry, Stri
         model: model.to_string(),
         protocol,
         tools: crate::config::ToolProtocol::default(),
+        keep_reasoning: false,
     })
 }
 
@@ -421,6 +422,7 @@ mod tests {
             model: "default".to_string(),
             protocol: ProviderProtocol::default(),
             tools: Default::default(),
+            keep_reasoning: false,
         }
     }
 

@@ -1599,6 +1599,7 @@ provider = \"cli:claude\"
             model: "qwen".into(),
             protocol: ProviderProtocol::Openai,
             tools: ToolProtocol::Native,
+            keep_reasoning: false,
         });
         legacy.providers.push(ProviderEntry {
             name: "My Server".into(),
@@ -1607,6 +1608,7 @@ provider = \"cli:claude\"
             model: String::new(),
             protocol: ProviderProtocol::Anthropic,
             tools: ToolProtocol::Prompt,
+            keep_reasoning: false,
         });
         let (config, problems) = GatewayConfig::from_legacy(&legacy);
         let ids: Vec<&str> = config.accounts.iter().map(|a| a.id.as_str()).collect();

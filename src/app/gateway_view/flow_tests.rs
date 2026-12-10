@@ -81,6 +81,7 @@ fn lm_entry() -> ProviderEntry {
         model: "m1".into(),
         protocol: Default::default(),
         tools: Default::default(),
+        keep_reasoning: false,
     }
 }
 

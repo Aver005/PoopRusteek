@@ -142,6 +142,10 @@ pub struct ChatMessage {
     /// объявивших их вызовов.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,
+    /// Рассуждения модели перед этим ответом. Хранятся, только когда провайдер
+    /// просит их обратно ([`LLMProvider::keeps_reasoning`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
     /// Полные пути двоичных файлов (PDF, картинки), которые провайдер
     /// прикладывает сам: текст из них извлекает сервер ([`LLMProvider::accepts_attachment`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -189,6 +193,7 @@ impl ChatMessage {
             role,
             content: content.to_string(),
             tool_calls: Vec::new(),
+            reasoning: None,
             attachments: Vec::new(),
             name: None,
             tool_call_id: None,
@@ -412,6 +417,12 @@ pub trait LLMProvider: Send + Sync {
     /// Инструменты уходят провайдеру полем `tools`, а вызовы приходят
     /// структурой, а не текстом (`[[providers]] tools = "native"`).
     fn native_tools(&self) -> bool {
+        false
+    }
+
+    /// Отдавать ли модели её прошлые рассуждения в истории полем `reasoning_content`
+    /// (`[[providers]] keep_reasoning = true`). Шаблоны вроде Qwen4 ждут их между шагами.
+    fn keeps_reasoning(&self) -> bool {
         false
     }
 

@@ -882,6 +882,7 @@ fn a_disabled_gateway_builds_exactly_the_provider_the_old_path_builds() {
         model: "qwen".into(),
         protocol: crate::config::ProviderProtocol::Openai,
         tools: ToolProtocol::Native,
+        keep_reasoning: false,
     });
 
     let gateway = build_gateway(
