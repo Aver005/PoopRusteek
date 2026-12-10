@@ -136,7 +136,51 @@ fn powershell_args(command: &str) -> Vec<String> {
     ]
 }
 
+/// Что запускать вместо имени оболочки. На Windows `bash` по имени находит
+/// `System32\bash.exe` (WSL): система ищет там раньше PATH. Тогда берём bash от Git.
+fn resolve_program(name: &str) -> String {
+    #[cfg(windows)]
+    if name == "bash"
+        && let Some(path) = GIT_BASH.as_ref()
+    {
+        return path.to_string_lossy().into_owned();
+    }
+    name.to_string()
+}
+
+#[cfg(windows)]
+static GIT_BASH: std::sync::LazyLock<Option<std::path::PathBuf>> =
+    std::sync::LazyLock::new(|| git_bash_in(&std::env::var_os("PATH")?));
+
+/// Первый `bash.exe` в PATH вне системных папок (там лежит лаунчер WSL), иначе — рядом с `git.exe`.
+#[cfg(any(windows, test))]
+fn git_bash_in(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
+    let system = |dir: &std::path::Path| {
+        let dir = dir.to_string_lossy().to_lowercase();
+        dir.contains("system32") || dir.contains("windowsapps")
+    };
+    let beside_git = || {
+        let git = dirs
+            .iter()
+            .map(|dir| dir.join("git.exe"))
+            .find(|git| git.is_file())?;
+        let bash = git.parent()?.parent()?.join("bin").join("bash.exe");
+        bash.is_file().then_some(bash)
+    };
+    dirs.iter()
+        .filter(|dir| !system(dir))
+        .map(|dir| dir.join("bash.exe"))
+        .find(|bash| bash.is_file())
+        .or_else(beside_git)
+}
+
 impl Shell {
+    /// Исполняемый файл оболочки (см. [`resolve_program`]).
+    fn program(&self) -> String {
+        resolve_program(self.name)
+    }
+
     pub fn bash() -> Self {
         Self {
             name: "bash",
@@ -284,7 +328,7 @@ impl Tool for ShellTool {
         }
 
         if background {
-            let mut cmd = Command::new(self.shell.name);
+            let mut cmd = Command::new(self.shell.program());
             cmd.args(&argv);
             return run_background(
                 &self.shell,
@@ -348,7 +392,7 @@ async fn drain_readers(readers: &mut [Option<crate::util::AbortOnDrop<()>>]) -> 
 /// Передний план: запустить, дождаться в пределах таймаута, вернуть вывод.
 /// Ровный сосед `run_background` и `run_interactive`.
 async fn run_foreground(shell: &Shell, argv: Vec<String>, command: &str) -> ToolResult {
-    let mut cmd = Command::new(shell.name);
+    let mut cmd = Command::new(shell.program());
     cmd.args(&argv);
     // stdin не наследуется: в `--acp` это JSON-RPC вызывающего, в TUI —
     // клавиатура. Команда, ждущая ввода, получает EOF, а не чужие байты.
@@ -631,7 +675,7 @@ async fn run_interactive(
         }),
     );
     let result = background::spawn_interactive(
-        shell.name,
+        &shell.program(),
         &argv,
         None,
         command_str.to_string(),
@@ -714,6 +758,52 @@ fn job_mode_label(persistent: bool, ttl_secs: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Папка с пустыми «исполняемыми» файлами для поиска bash.
+    fn fake_tree(name: &str, files: &[&str]) -> std::path::PathBuf {
+        let root = std::path::PathBuf::from("target")
+            .join("test-shell-path")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        root
+    }
+
+    /// Лаунчер WSL в System32 пропускается, берётся bash из Git.
+    #[test]
+    fn git_bash_wins_over_the_wsl_launcher() {
+        let root = fake_tree(
+            "wsl",
+            &["Windows/System32/bash.exe", "Git/usr/bin/bash.exe"],
+        );
+        let path = std::env::join_paths([
+            root.join("Windows").join("System32"),
+            root.join("Git").join("usr").join("bin"),
+        ])
+        .unwrap();
+        assert_eq!(
+            git_bash_in(&path),
+            Some(root.join("Git").join("usr").join("bin").join("bash.exe"))
+        );
+    }
+
+    /// В PATH только `git.exe` (Git\cmd): bash ищется в соседней `bin`.
+    #[test]
+    fn bash_is_found_beside_git_when_not_on_path() {
+        let root = fake_tree("git-cmd", &["Git/cmd/git.exe", "Git/bin/bash.exe"]);
+        let path = std::env::join_paths([root.join("Git").join("cmd")]).unwrap();
+        assert_eq!(
+            git_bash_in(&path),
+            Some(root.join("Git").join("bin").join("bash.exe"))
+        );
+        let empty = fake_tree("none", &["Windows/System32/bash.exe"]);
+        let path = std::env::join_paths([empty.join("Windows").join("System32")]).unwrap();
+        assert_eq!(git_bash_in(&path), None);
+    }
 
     fn exit_status(code: i32) -> std::process::ExitStatus {
         #[cfg(unix)]
