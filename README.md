@@ -1,114 +1,84 @@
 <div align="center">
 
-```
-██████╗  ██████╗  ██████╗ ██████╗ ██████╗ ██╗   ██╗███████╗████████╗███████╗███████╗██╗  ██╗
-██╔══██╗██╔═══██╗██╔═══██╗██╔══██╗██╔══██╗██║   ██║██╔════╝╚══██╔══╝██╔════╝██╔════╝██║ ██╔╝
-██████╔╝██║   ██║██║   ██║██████╔╝██████╔╝██║   ██║███████╗   ██║   █████╗  █████╗  █████╔╝
-██╔═══╝ ██║   ██║██║   ██║██╔═══╝ ██╔══██╗██║   ██║╚════██║   ██║   ██╔══╝  ██╔══╝  ██╔═██╗
-██║     ╚██████╔╝╚██████╔╝██║     ██║  ██║╚██████╔╝███████║   ██║   ███████╗███████╗██║  ██╗
-╚═╝      ╚═════╝  ╚═════╝ ╚═╝     ╚═╝  ╚═╝ ╚═════╝ ╚══════╝   ╚═╝   ╚══════╝╚══════╝╚═╝  ╚═╝
-```
+<img src="assets/branding/pooprusteek-256.png" width="128" alt="Pooprusteek logo">
 
-### Пупра́стик · a fast, beautiful TUI coding agent in Rust, powered by DeepSeek
+# Pooprusteek
 
-A free, terminal-native alternative to Claude Code — with parallel chats, sub-agents, an iterative goal loop, MCP with OAuth, multiple LLM providers, and a **fully local RAG layer** over skills, tools, and your own conversation history.
+**Пупра́стик** · a terminal coding agent in Rust, powered by DeepSeek
 
+Parallel chats, sub-agents, a goal loop, MCP with OAuth, several accounts
+behind one router and a fully local RAG layer, in one terminal UI.
+
+[![CI](https://github.com/Aver005/pooprusteek/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/Aver005/pooprusteek/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Aver005/pooprusteek?logo=github&label=release)](https://github.com/Aver005/pooprusteek/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Aver005/pooprusteek/total?logo=github)](https://github.com/Aver005/pooprusteek/releases)
+[![Stars](https://img.shields.io/github/stars/Aver005/pooprusteek?style=flat&logo=github)](https://github.com/Aver005/pooprusteek/stargazers)
+[![License](https://img.shields.io/github/license/Aver005/pooprusteek)](LICENSE)
+<br>
 [![Rust](https://img.shields.io/badge/Rust-edition_2024-CE412B?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![MSRV](https://img.shields.io/badge/MSRV-1.91-blue)](https://www.rust-lang.org)
+[![MSRV](https://img.shields.io/badge/MSRV-1.91-blue)](Cargo.toml)
 [![TUI](https://img.shields.io/badge/TUI-ratatui-7C3AED)](https://ratatui.rs)
-[![Platform](https://img.shields.io/badge/platform-Windows_·_macOS_·_Linux-success)]()
-[![License](https://img.shields.io/badge/license-MIT-green)](#-license)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-success)](#-install)
+
+[**Install**](#-install) ·
+[**Quick start**](#-quick-start) ·
+[**Features**](#-features) ·
+[**Commands**](#-commands) ·
+[**Config**](#%EF%B8%8F-configuration) ·
+[**/serve**](#-serving-the-gateway) ·
+[**Architecture**](#%EF%B8%8F-architecture) ·
+[**Roadmap**](#%EF%B8%8F-roadmap)
 
 </div>
 
 ---
 
-Pooprusteek is a Rust rewrite of the TypeScript [**Poopseek**](https://github.com/aver005/poopseek). It talks to DeepSeek's web API directly (no paid API key), streams responses token-by-token, runs shell tools, speaks MCP, and lets you drive **several conversations and background agents at once** — all inside a single, snappy terminal UI. It also keeps several API keys and subscription logins in one place: accounts, routes, limits and secret storage live behind `/accounts`, and the same routing pool can answer OpenAI-compatible clients through `/serve`.
+Pooprusteek is a Rust rewrite of the TypeScript
+[**Poopseek**](https://github.com/aver005/poopseek). It talks to DeepSeek's web
+API directly (no paid API key)[^web-api], streams answers token by token, runs
+shell tools and MCP servers, and drives several conversations and background
+agents at once. API keys and subscription logins live in one place:
+`/accounts` holds accounts, routes, limits and secrets, and `/serve` answers
+OpenAI- and Anthropic-compatible clients from the same pool.
 
 > [!NOTE]
-> Pooprusteek uses the **reverse-engineered DeepSeek web API** (chat.deepseek.com), not the official API-key product. It needs a session token and solves DeepSeek's SHA-3 proof-of-work locally. It's unofficial and may break if the upstream API changes.
+> Pooprusteek uses the **reverse-engineered DeepSeek web API**
+> (chat.deepseek.com), not the official API-key product. It needs a session
+> token and solves DeepSeek's SHA-3 proof-of-work locally. It is unofficial and
+> may break when the upstream changes.
 
-## ✨ Highlights
+## 🧭 At a glance
 
-### 🗂️ Parallel conversations, no lost streams
-Each chat is an isolated conversation with its **own forked session** — turns never collide.
-- **`/new` + `/chats`** — open and switch between parallel sessions; `Tab` / `Shift+Tab` cycles focus.
-- **`/btw <question>`** — fire a one-shot side-question that answers in the background without disturbing your main turn.
-- Background chats keep streaming while you work elsewhere; the status bar shows how many are live.
+| | |
+|---|---|
+| 🗂️ **Parallel chats** | Every chat owns a forked provider session and its own agent task. `/new`, `/chats`, <kbd>Tab</kbd> to switch, `/btw` for a side question. |
+| 🧠 **Local RAG** | e5-small ONNX embeddings + stemmed TF-IDF + RRF over skills, MCP tools and your saved sessions. Offline after a one-time ~120 MB download. |
+| 🔀 **Accounts and routes** | DeepSeek web, OpenAI, Anthropic, Gemini, local OpenAI-compatible servers, Claude Code and OpenCode CLIs. Ordered fallback, limits, roles. |
+| 🤖 **Sub-agents and GOAL** | `task` tool and `/agent` for isolated sub-tasks; `/goal` runs a worker and an evaluator until the goal is met. |
+| 📉 **Context ladder** | Old tool bodies are cleared, a server session is re-seeded, old steps of a long turn are folded into a summary. |
+| 🔌 **MCP and skills** | stdio / HTTP / SSE, 8 config sources, OAuth with PKCE, tokens in the OS keyring. `SKILL.md` skills from a dozen agent directories. |
+| 🔐 **Secrets** | Keys live in the OS keyring; config files hold references (`keyring:`, `env:`, `cmd:`, `file:`). |
+| 🌐 **`/serve`** | OpenAI Chat Completions and Anthropic Messages endpoints over the same routes, with the answering account in response headers. |
 
-### 🧠 Local RAG — the agent finds its own skills, tools, and memories
-A **fully offline semantic layer**: multilingual embeddings (e5-small, quantized ONNX via [fastembed](https://github.com/Anush008/fastembed-rs)) + Snowball-stemmed keyword TF-IDF, fused with Reciprocal Rank Fusion. The model (~120 MB) downloads **once** on first launch into the data directory — zero network after that. Works cross-language: a Russian prompt matches English descriptions and vice versa.
+## 📦 Install
 
-Three corpora, one engine:
-- **Skills** — every outgoing prompt is matched against the whole skill catalog; the top hits ride along as an ephemeral hint ("this skill may apply — load it with the `skill` tool"). The model discovers capabilities instead of you enabling them by hand.
-- **MCP tools** — same matching, plus **deferred schemas**: with many tools connected (one Playwright server ≈ 25 tools), the system prompt carries only a *server-level summary* (`playwright (25 tools)`) — individual tools aren't enumerated at all, saving thousands of tokens per request. Full definitions arrive exactly when needed — inlined into the hint for matched tools, or on demand via the **`tool_search`** builtin. Never bricks: with embeddings unavailable it degrades to lexical search, and with RAG disabled full schemas return automatically.
-- **Conversation history** — every saved session is chunked, embedded, and persisted (`data_dir/semantic/history.json`, incremental with per-session watermarks). Search it yourself with **`/search`** — a dedicated screen with sorting (relevance / newest / oldest), role filters, and per-session dedup — or let the agent recall past solutions itself via the **`history_search`** tool. Enter on a result loads that session.
+<details open>
+<summary><b>🪟 Windows</b></summary>
 
-Control it with **`/rag`** (status), **`/rag on|off`**, **`/rag reload`** (re-verify the model, re-embed everything). Retrieval quality is guarded by an MRR eval harness (`cargo test semantic::eval -- --ignored --nocapture`): skills **0.927**, MCP tools **0.836**.
+Download **`pooprusteek-setup.exe`** from the
+[latest release](https://github.com/Aver005/pooprusteek/releases/latest) and
+click through. No admin rights are needed. The installer adds `pooprusteek` to
+PATH and the Start menu and registers an uninstaller in *Apps*; uninstalling
+asks whether to delete settings and sessions too.
 
-### 🔀 Accounts, routes and limits — several subscriptions in one place
-The built-in DeepSeek web client is the default. **`/accounts`** (the old name `/providers` still works) holds everything else:
+> [!WARNING]
+> The installer is not code-signed yet, so SmartScreen may warn:
+> *More info → Run anyway*.
 
-- **API accounts** — OpenAI Chat Completions, Anthropic Messages, Google Gemini, any local OpenAI-compatible server. The key is a reference (`keyring:`, `env:`, `cmd:`, `file:` or `none`), never a literal in the shared file.
-- **Subscriptions through the official CLI** — Claude Code and OpenCode. Each account can keep its own login folder, so a work and a personal subscription of the same kind do not share a session. The CLI runs as a **plain model**: your tools, your approval prompts, our loop. Agent mode for the CLI is a later release.
-- **Routes** — an ordered chain of accounts. A step is tried until one answers; the next one is used only for reasons the route names (`rate_limit`, `quota`, `spend_cap`, `overloaded`, `timeout`, `server_error`, `auth`) and only before the first visible chunk.
-- **Roles** — `main`, `title`, `summary`, `evaluator`. Chat titles are made by the `title` route (it receives the first user message and the first answer), `/compact` uses `summary`, the GOAL evaluator uses `evaluator`.
-- **Limits** — windows come from response headers or the CLI's own events; each snapshot carries its age and source. `soft_pct` moves an account down the order, `hard_pct` takes it out, `switch_at_pct` switches before the wall. Old and estimated numbers never make a hard decision.
+</details>
 
-Add via the step-by-step wizard or the old one-liner (`/providers add <name> <base_url> [model] [api_key]`). Move accounts with `K`/`J` — the order of the list is the priority of the main route. Pick models with **`/models`**.
-
-Two subscriptions of one kind, step by step:
-
-1. `/accounts` — if the gateway is off, press `Enter` (or `a` to add straight away) to enable it. Existing `[[providers]]` and the DeepSeek token become accounts and a `main` route.
-2. `a` — the add-account wizard. Choose **Claude Code** (or OpenCode).
-3. Give it a name you will recognise, e.g. `Claude work`.
-4. Choose **Own login folder** (recommended). The wizard shows the folder under `~/.pooprusteek/accounts/<id>` and the login command.
-5. Repeat for the second subscription with a different name. A shared login is possible, but the wizard warns that signing out in one place, or a parallel session, may log the other out.
-6. Run the login command it showed (`claude auth login` / `opencode auth login`) in a normal terminal, then press `u` on the account if it is still marked as needing attention.
-7. `Tab` to routes: both accounts are steps of the main route; move or remove steps with `K`/`J`/`x`. `Tab` again for roles.
-
-`/pin <account>[/model]` keeps one chat on one account without changing the global route (`/pin off` clears it). The route seam appears in history when a turn changes accounts.
-
-> [!IMPORTANT]
-> **Subscriptions and their terms.** Claude is supported **only through the real Claude Code CLI**; its token is never read, its usage endpoint is never called, and `cli:claude` is never served to other clients through `/serve`. Direct subscription tokens for other providers are opt-in behind an explicit warning — using them may break the provider's terms and get the account blocked. All CLI subscriptions (`cli:*`) are excluded from `/serve`: the gateway is for your own terminal, not a way to share a subscription.
-
-> [!NOTE]
-> **What was not verified in this release.** CLI adapters were exercised against a scripted stand-in (`pooprusteek mock-cli`) and their process environment was checked, but **two real logins of one CLI were never run side by side**. Linux and macOS pass the test suite in CI, but the real CLIs were only run on Windows, and **Codex does not work as a plain model** — it is direct-token only. Treat the first real subscription as a check, not a given.
-
-### 🤖 Sub-agents
-Spin off isolated agents for sub-tasks — inspired by Claude Code.
-- The **model** can spawn them itself via the `task` tool; **you** can via **`/agent <task>`**.
-- **Foreground** by default (only the conclusion returns into your turn — clean context), with **`background:true`** opt-in that detaches and notifies on completion.
-- **`/agents`** lists running agents and lets you stop them.
-
-### 🎯 GOAL mode — iterate until done
-**`/goal`** arms a two-agent loop: a worker pursues your goal, then a separate **evaluator** judges whether it's actually met, feeding back concrete fixes until it passes. Sessions auto-swap after repeated failures to escape dead ends.
-
-### 🛠️ Real tooling
-- **Shell** (`bash` / `powershell`) — foreground, background, and **interactive PTY** processes.
-- **`/jobs` · `/ps`** — list, kill, and prune background jobs; persistent jobs (dev servers) survive turns with an idle TTL.
-- **Tool approval** with a **`/whitelist`** for auto-approving trusted tools.
-- **`tool_search` · `history_search` · `skill`** — the semantic builtins that let the model navigate its own capability space.
-
-### 🔌 MCP & 🧩 Skills
-- **Model Context Protocol** over **stdio / HTTP / SSE**, auto-discovered from **8 config sources** (own, workspace, Claude Desktop, VS Code, Claude CLI, Cursor, Opencode…). Browse with **`/mcp`**.
-- **`/mcp add`** — paste a JSON config, walk a wizard, or one-line it (`/mcp add <name> <command> [args…]`).
-- **OAuth authorization** (`/mcp auth`) — full RFC 9728/8414/7591 + PKCE flow for servers that need it; tokens live **encrypted in the OS keyring**, never in plaintext config.
-- **Skills** — reusable markdown instruction sets (`SKILL.md`), discovered from a dozen agent-ecosystem directories (`.skills/`, `.claude/skills/`, `~/.agents/skills/`, Cursor/Windsurf/Cline/Codex dirs, …). Enable manually with **`/skills`** to pin one into the system prompt — or let the semantic matcher suggest them per-prompt automatically.
-
-### 💅 Polished terminal UX
-Markdown + syntax highlighting, streaming with a live thinking indicator, multi-line input with history, `@file` mentions, session save/load, Markdown export/import, a dedicated search screen, and a Catppuccin Mocha theme — all on an **event-driven loop with no render races**. Logs go to a file in the data dir, never over your screen.
-
-## 📦 Installation
-
-**Windows** — grab **`pooprusteek-setup.exe`** from the
-[latest release](https://github.com/Aver005/pooprusteek/releases/latest) and click
-through: pick a folder, press Install. No admin rights. It adds `pooprusteek` to
-your PATH and the Start menu and registers an uninstaller in *Apps*. Uninstalling
-asks whether to delete your settings and sessions too. The installer isn't
-code-signed yet, so SmartScreen may warn: *More info → Run anyway*.
-
-**macOS (Apple Silicon) · Linux (x86_64 / arm64)**
+<details open>
+<summary><b>🍎 macOS (Apple Silicon) · 🐧 Linux (x86_64 / arm64)</b></summary>
 
 ```sh
 curl -fsSL https://github.com/Aver005/pooprusteek/releases/latest/download/install.sh | sh
@@ -116,143 +86,385 @@ curl -fsSL https://github.com/Aver005/pooprusteek/releases/latest/download/insta
 
 Installs to `~/.local/bin` and adds it to PATH. Options go after `sh -s --`:
 `--dir <path>`, `--channel dev`, `--uninstall`. Linux builds need glibc 2.39+
-(Ubuntu 24.04 / Debian 13 or newer); Intel Macs aren't supported, since ONNX
-Runtime ships no prebuilt library for them.
+(Ubuntu 24.04 / Debian 13 or newer). Intel Macs are not supported: ONNX Runtime
+ships no prebuilt library for them.
 
-The folder you install into is also where `/update` puts new versions, so it
-must stay writable by you.
+</details>
 
-**From source** — `cargo install --path .` (Rust edition 2024, MSRV 1.91).
+<details>
+<summary><b>🦀 From source</b></summary>
 
-## 🚀 Usage
-
-```bash
-pooprusteek            # launch the TUI
-pooprusteek --acp      # run as an ACP server (JSON-RPC over stdio, for IDEs)
-pooprusteek --version  # print the version
-pooprusteek --debug-log  # developer debug log (data dir; .dev/ in debug builds)
-pooprusteek doctor     # config layers, secrets and problems; exit 1 on errors
-pooprusteek secrets list          # names and state only
-pooprusteek trust      # confirm a project config that changes request targets
+```sh
+cargo install --path .   # Rust edition 2024, MSRV 1.91
 ```
 
-On first launch, an onboarding screen asks for the DeepSeek token. The account wizard for API keys and subscriptions opens later from `/accounts`. The DeepSeek path: `Ctrl+O` opens chat.deepseek.com, you log in, press `F12` → **Console** and run the one-liner shown on screen (`Ctrl+Y` copies it for you):
-
-```js
-copy(JSON.parse(localStorage.userToken).value)
-```
-
-It copies your own token into the clipboard — paste it into the token box and press `Enter`. Prefer not to run code in the console? Copy `userToken` from `F12` → **Application** → **Local Storage** instead; the whole `{"value":…}` record is accepted as is.
-
-> [!NOTE]
-> **`CLIENT_VERSION_TOO_LOW (code 40005)`** means DeepSeek raised the minimum client version. Run `/update`. If no fixed build is out yet, open chat.deepseek.com with DevTools → **Network**, copy the `x-client-version` request header, and set it as `client_version` under `[provider]` in `config.toml`. **`Authorization Failed (code 40003)`** means the token expired — `/logout` and paste a fresh one.
+</details>
 
 > [!TIP]
-> The first launch also downloads the embedding model (~120 MB) in the background and indexes your saved sessions — the status bar reports progress; everything else is usable meanwhile. Every launch after that is fully offline. Don't want it? `/rag off` or `[semantic] enabled = false`.
+> `/update` installs new versions into the folder you installed into, so that
+> folder must stay writable by you.
 
-## ⌨️ Keyboard Shortcuts
+## 🚀 Quick start
 
-| Key | Action |
-|-----|--------|
-| `Enter` | Send. During a turn, ordinary text is queued and sent when the turn ends; `/commands` and GOAL-setup text are not queued |
-| `Shift+Enter` | Insert a newline |
-| `Tab` / `Shift+Tab` | Switch to next / previous chat |
-| `Esc` | Cancel generation · cancel GOAL setup · return the queue to the input · when idle, leave the chat for the home screen (the chat stays in `/resume`) |
-| `Ctrl+C` | Cancel generation · in a chat, go home · on the home screen, quit |
-| `Ctrl+L` | Redraw the screen and jump to the latest message (it does not clear the chat) |
-| `Ctrl+B` | Show / hide the side panel (also `/panel on\|off\|auto`; the choice is saved in `[ui] panel`) |
-| `Ctrl+A` | Select all input |
-| `Ctrl+T` | Retype the input (or the selection) in the other keyboard layout: `ghbdtn` <-> `привет`; press again to undo |
-| `↑` / `↓` | Input history / scroll |
-| `PageUp` / `PageDown` | Scroll history |
+```bash
+pooprusteek                 # the TUI
+pooprusteek --acp           # ACP server (JSON-RPC over stdio, for IDEs)
+pooprusteek --serve         # the TUI with the HTTP API running
+pooprusteek --proxy         # the HTTP API alone, request log on stdout
+pooprusteek doctor          # config layers, secrets, problems; exit 1 on errors
+pooprusteek secrets list    # names and state, never values
+pooprusteek trust           # confirm a project config that changes request targets
+```
 
-The home screen comes in two styles, chosen with `/landing` or `[ui] landing`: **center** (default) puts the input in a box in the middle with recent sessions below it, **sheet** is a frameless page with session chips. Once the chat has messages the input moves to the bottom. While a turn, a sub-agent or the GOAL loop is running, the **activity dock** above the input shows what is happening (at most four rows, then `+N more`); it is not a log of background jobs. With the side panel open (automatic from 120 columns) the dock steps aside and the panel's **Now** section shows the same. Keys for the home screen: `↓`/`↑` moves the session cursor, `Enter` or the session number opens it, `Esc` returns to typing; typing wins over navigation.
+The first launch asks for the DeepSeek token:
+
+1. <kbd>Ctrl</kbd>+<kbd>O</kbd> opens chat.deepseek.com; log in.
+2. <kbd>F12</kbd> → **Console**, run the line shown on screen
+   (<kbd>Ctrl</kbd>+<kbd>Y</kbd> copies it):
+   ```js
+   copy(JSON.parse(localStorage.userToken).value)
+   ```
+3. Paste the token into the box and press <kbd>Enter</kbd>.
+
+If you prefer not to run code in the console, copy `userToken` from
+<kbd>F12</kbd> → **Application** → **Local Storage**; the whole
+`{"value":…}` record is accepted as is. API keys and subscriptions are added
+later in `/accounts`.
+
+> [!TIP]
+> The first launch also downloads the embedding model (~120 MB) in the
+> background and indexes saved sessions; the status bar shows progress and the
+> rest of the app works meanwhile. To skip it: `/rag off` or
+> `[semantic] enabled = false`.
+
+<details>
+<summary><b>DeepSeek error codes</b></summary>
+
+| Code | Meaning | Fix |
+|---|---|---|
+| `CLIENT_VERSION_TOO_LOW (40005)` | DeepSeek raised the minimum client version | `/update`. If no fixed build is out, copy the `x-client-version` request header from DevTools → **Network** into `[provider] client_version`. |
+| `Authorization Failed (40003)` | The token expired | `/logout` and paste a fresh one |
+
+</details>
+
+## ✨ Features
+
+### 🗂️ Parallel conversations
+
+Each chat is an isolated conversation with its own forked session, so turns
+never collide. `/new` and `/chats` open and switch chats, <kbd>Tab</kbd> /
+<kbd>Shift</kbd>+<kbd>Tab</kbd> cycle focus, and `/btw <question>` asks a
+one-shot side question in the background. Background chats keep streaming while
+you work elsewhere; the status bar counts them.
+
+Text typed during a turn is queued and sent when the turn ends. The queue is
+written to disk as you type, so a killed process does not lose it: opening the
+session again puts it back into the input.
+
+### 🧠 Local RAG
+
+An offline semantic layer: multilingual embeddings (e5-small, quantized ONNX
+via [fastembed](https://github.com/Anush008/fastembed-rs)) and Snowball-stemmed
+TF-IDF, fused with Reciprocal Rank Fusion. A Russian prompt matches English
+descriptions and the other way round.
+
+```mermaid
+flowchart LR
+    P([Your prompt]) --> E[e5-small embedding]
+    P --> K[Stemmed TF-IDF]
+    E --> R{{RRF fusion}}
+    K --> R
+    R --> S[Skills]
+    R --> T[MCP tools]
+    R --> H[Session history]
+    S & T --> Hint[Per-turn hint to the model]
+    H --> Search["/search screen and history_search tool"]
+```
+
+- **Skills.** Every prompt is matched against the skill catalog; the top hits
+  ride along as an ephemeral hint, and the model loads one with the `skill`
+  tool.
+- **MCP tools.** Above 12 tools the system prompt carries only a server summary
+  (`playwright (25 tools)`); full definitions arrive in the hint for matched
+  tools or through `tool_search`. Without embeddings it falls back to lexical
+  search, and with RAG off the full schemas come back.
+- **History.** Saved sessions are chunked, embedded and stored in
+  `data_dir/semantic/history.json`. `/search` opens a search screen (sort, role
+  filter, one hit per session); the model can use `history_search` itself.
+
+`/rag` shows the status, `/rag on|off` switches it, `/rag reload` re-checks the
+model and re-embeds everything. Retrieval quality is tracked by an MRR eval:
+skills **0.927**, MCP tools **0.836**[^mrr].
+
+### 🔀 Accounts, routes and limits
+
+The built-in DeepSeek web client is the default. `/accounts` (the old name
+`/providers` still works) holds the rest:
+
+| Kind | What it is |
+|---|---|
+| API accounts | OpenAI Chat Completions, Anthropic Messages, Google Gemini, any local OpenAI-compatible server. The key is a reference, never a literal in the shared file. |
+| CLI subscriptions | Claude Code and OpenCode, each with its own login folder if you want. The CLI runs as a plain model: your tools, your approval prompts, our loop. |
+| Routes | An ordered chain of accounts. The next step is tried only for the reasons the route names (`rate_limit`, `quota`, `spend_cap`, `overloaded`, `timeout`, `server_error`, `auth`) and only before the first visible chunk. |
+| Roles | `main`, `title`, `summary`, `evaluator`: chat titles, `/compact` and the GOAL evaluator each use their own route. |
+| Limits | Windows from response headers or the CLI's own events, each with its age and source. `soft_pct` moves an account down, `hard_pct` takes it out, `switch_at_pct` switches before the wall. |
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Chat
+    participant Router as RoutedProvider
+    participant A as claude-work (CLI)
+    participant B as openai-work (API)
+    Chat->>Router: turn
+    Router->>A: request
+    A-->>Router: 429 rate_limit, nothing streamed yet
+    Note over Router: on = [rate_limit, ...]<br/>so step 2 is allowed
+    Router->>B: same request
+    B-->>Router: first chunk
+    Router-->>Chat: stream + route seam in history
+```
+
+<details>
+<summary><b>Two subscriptions of one kind, step by step</b></summary>
+
+1. `/accounts`. If the gateway is off, press <kbd>Enter</kbd> (or <kbd>a</kbd>
+   to add straight away) to enable it. Existing `[[providers]]` and the
+   DeepSeek token become accounts and a `main` route.
+2. <kbd>a</kbd> opens the wizard. Choose **Claude Code** (or OpenCode).
+3. Give it a name you will recognise, e.g. `Claude work`.
+4. Choose **Own login folder**. The wizard shows the folder under
+   `~/.pooprusteek/accounts/<id>` and the login command.
+5. Repeat for the second subscription with another name. A shared login is
+   possible, but signing out in one place may log the other out.
+6. Run the login command (`claude auth login` / `opencode auth login`) in a
+   normal terminal, then press <kbd>u</kbd> on the account if it still needs
+   attention.
+7. <kbd>Tab</kbd> to routes: both accounts are steps of the main route; move or
+   remove steps with <kbd>K</kbd> / <kbd>J</kbd> / <kbd>x</kbd>.
+   <kbd>Tab</kbd> again for roles.
+
+</details>
+
+`/pin <account>[/model]` keeps one chat on one account without touching the
+global route; `/pin off` clears it. When a turn changes accounts, a route seam
+appears in the history. `/usage` shows calls, failures, fallbacks, tokens and
+cache share per account over 24 hours.
+
+> [!IMPORTANT]
+> **Subscriptions and their terms.** Claude is supported only through the real
+> Claude Code CLI: its token is not read, its usage endpoint is not called, and
+> `cli:claude` is not served to other clients. Direct subscription tokens for
+> other providers are opt-in behind an explicit warning, since using them may
+> break the provider's terms. All `cli:*` accounts are excluded from `/serve`.
+
+> [!CAUTION]
+> **Not verified in this release.** CLI adapters were tested against a scripted
+> stand-in (`pooprusteek mock-cli`); two real logins of one CLI were never run
+> side by side, and the real CLIs ran only on Windows. Codex works with a
+> direct token only, not as a plain model. Treat the first real subscription
+> as a check.
+
+### 📉 Context ladder
+
+Long sessions are kept inside the window by three steps, each switched on by
+`[context] auto_compact` and measured against the usable window (window minus
+the reserve for the answer):
+
+```mermaid
+flowchart TD
+    S([Before every step]) --> U{Window used}
+    U -- "≥ 70%" --> R1["Rung 1: clear old tool bodies,<br/>spill them to disk for read_file"]
+    U -- "≥ 90%, server-side history" --> R2["Rung 2: start a fresh DeepSeek session,<br/>re-seed it with the local history"]
+    U -- "≥ 85%, still full" --> R3["Fold old steps of this turn<br/>into a summary"]
+    M(["/compact 1|2|3"]) --> C["Summarise earlier turns"]
+```
+
+The window of an API account is measured from the usage the server reports for
+the last call, plus an estimate of what was appended since. Folding keeps the
+task and the most recent steps verbatim; `/compact` does the same across turn
+boundaries when you ask for it.
+
+### 🤖 Sub-agents and 🎯 GOAL mode
+
+The model spawns sub-agents with the `task` tool and you with `/agent <task>`.
+A sub-agent runs in the foreground by default (only its conclusion comes back
+into your turn) or detached with `background: true`. Its tools ask for approval
+the same way the parent's do. `/agents` lists them and stops them.
+
+`/goal` arms a two-agent loop: a worker pursues the goal, a separate evaluator
+judges whether it is met and returns concrete fixes until it passes. Sessions
+are swapped after repeated failures to get out of dead ends.
+
+### 🛠️ Tools, 🔌 MCP and 🧩 skills
+
+<details>
+<summary><b>Built-in tools (16)</b></summary>
+
+| Tool | Purpose |
+|---|---|
+| `bash` / `powershell` | Shell commands: foreground, background, interactive PTY |
+| `shell_output` · `shell_input` · `shell_list` · `shell_kill` | Talk to background and interactive processes |
+| `read_file` · `edit` · `write` | Files; every edit is checkpointed for `/undo` |
+| `todo` · `timer` · `question` | Plan tracking, delayed wake-ups, asking you |
+| `task` | Sub-agent |
+| `skill` · `tool_search` · `history_search` | Semantic lookups over skills, MCP tools and past sessions |
+
+Measured on 2026-12-14 in `src/tools/registry.rs`. On Windows `bash` is Git
+Bash (`bash.exe` on PATH outside system folders, or the one next to `git.exe`).
+
+</details>
+
+- **Approval.** Every tool call asks unless a `/whitelist` rule allows it.
+  `/jobs` and `/ps` list, kill and prune background jobs; persistent jobs such
+  as dev servers survive turns with an idle TTL.
+- **MCP** over stdio, HTTP and SSE, discovered from 8 sources (own, project,
+  global, Claude Desktop, Claude CLI, VS Code, Cursor, OpenCode). `/mcp add`
+  takes a JSON config, a wizard or a one-liner; `/mcp auth` runs the
+  RFC 9728 / 8414 / 7591 + PKCE flow and keeps tokens in the OS keyring.
+- **Skills** are `SKILL.md` instruction sets found in `.skills/`,
+  `.claude/skills/`, `~/.agents/skills/` and the Cursor, Windsurf, Cline and
+  Codex directories. `/skills` pins one into the system prompt, or the matcher
+  suggests it per prompt.
+
+### 💅 Terminal UX
+
+Markdown with syntax highlighting, a header and footer line, a boxed input, a
+30-column side panel (<kbd>Ctrl</kbd>+<kbd>B</kbd>), two home screen styles,
+a full-screen `/resume` picker, `@file` mentions, drag-and-drop attachments,
+Markdown export and import, and a Catppuccin Mocha theme. Logs go to a file in
+the data dir, never over the screen.
+
+## ⌨️ Keys
+
+| Keys | Action |
+|---|---|
+| <kbd>Enter</kbd> | Send. During a turn, plain text is queued; `/commands` and GOAL setup are not |
+| <kbd>Shift</kbd>+<kbd>Enter</kbd> | Newline |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Next / previous chat |
+| <kbd>Esc</kbd> | Cancel generation · cancel GOAL setup · return the queue to the input · when idle, go home (the chat stays in `/resume`) |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Cancel generation · in a chat, go home · on the home screen, quit |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd> | Redraw and jump to the latest message |
+| <kbd>Ctrl</kbd>+<kbd>B</kbd> | Side panel on / off (`/panel on\|off\|auto`, saved in `[ui] panel`) |
+| <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select all input |
+| <kbd>Ctrl</kbd>+<kbd>T</kbd> | Retype the input in the other keyboard layout: `ghbdtn` ⇄ `привет`; again to undo |
+| <kbd>Ctrl</kbd>+<kbd>V</kbd> · <kbd>Shift</kbd>+<kbd>Insert</kbd> · right click | Paste (read from the clipboard directly, also in the Windows console) |
+| <kbd>↑</kbd> / <kbd>↓</kbd> | Input history / scroll |
+| <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Scroll history |
+
+The home screen comes in two styles (`/landing` or `[ui] landing`): **center**
+puts the input in the middle with recent sessions below, **sheet** is a
+frameless page with session chips. <kbd>↓</kbd> / <kbd>↑</kbd> move the session
+cursor, <kbd>Enter</kbd> or the session number opens it, typing wins over
+navigation.
 
 ## 💬 Commands
 
 <details open>
-<summary><b>Chat & sessions</b></summary>
+<summary><b>Chat and sessions</b></summary>
 
 | Command | Description |
-|---------|-------------|
-| `/new` · `/chats` | Open a new parallel chat · switch between chats |
-| `/btw <question>` | One-shot background side-question |
-| `/search [query]` | **History-search screen**: semantic + keyword search over all saved sessions — sort (`s`), role filter (`r`), unique-per-session (`u`), Enter opens the found session |
-| `/clear` · `/home` | Clear history · return to the landing screen |
-| `/compact` | Summarize history to shrink context |
-| `/reset` · `/last` | Reset session · open the most recent session |
-| `/load <id>` · `/resume` (`/sessions`) · `/session` | Load a session · pick a session to continue (current folder, Tab for every project) · current session info |
-| `/delete [id]` · `/delete-local [id]` | Delete sessions — account + local, or local-only; multi-select picker with an All/Local/Remote filter and a confirm step |
-| `/export [path]` · `/import <path.md>` | Export / import chat as Markdown |
-| `/cwd` (`/cd`, `/move`) `<path>` | Change working directory |
+|---|---|
+| `/new` · `/chats` | New parallel chat · switch chats |
+| `/btw <question>` | One-shot background side question |
+| `/search [query]` | Semantic + keyword search over saved sessions: sort (<kbd>s</kbd>), role filter (<kbd>r</kbd>), one per session (<kbd>u</kbd>), <kbd>Enter</kbd> opens |
+| `/clear` · `/home` | Clear history · home screen |
+| `/compact [1\|2\|3]` | Summarise history to shrink the context |
+| `/reset` · `/last` | Reset the session · open the most recent one |
+| `/load <id>` · `/resume` (`/sessions`) · `/session` | Load a session · pick one (this folder, <kbd>Tab</kbd> for all) · current session info |
+| `/delete [id]` · `/delete-local [id]` | Delete sessions on the account and locally, or locally only |
+| `/export [path]` · `/import <path.md>` | Markdown export / import |
+| `/cwd` (`/cd`, `/move`) `<path>` | Change the working directory |
 | `/attach <path…>` | Attach files to the next message |
 
 </details>
 
-<details open>
-<summary><b>Accounts, routes & secrets</b></summary>
+<details>
+<summary><b>Accounts, routes and secrets</b></summary>
 
 | Command | Description |
-|---------|-------------|
-| `/accounts` · `/providers` | Accounts, routes and limits screen (the old name is an alias). `a` adds, `Enter` shows details, `Space` enables/disables, `e` limits and favourites, `d` removes, `r` joins/leaves the main route, `h` decision history, `u` rebuilds an unavailable account |
-| `/accounts add` · `/accounts enable` | Open the add-account wizard · turn the gateway on (old providers and the DeepSeek token become accounts) |
-| `/routes` · `/roles` | The same screen focused on route chains · on role routes (`K`/`J`/`x` move and remove steps, `←`/`→` switch route or role) |
-| `/pin <account>[/model]` · `/pin off` | Keep this chat on one account without changing the route · clear the pin |
-| `/usage` | Calls, failures, fallbacks, tokens and cache share per account over the last 24 hours (estimates are marked) |
-| `/providers add [<name> [openai\|anthropic] <base_url> [model] [api_key]]` | Add an account — quick one-liner, confirmed in the wizard |
-| `/providers tools <name> <native\|prompt>` | How an account declares tools: the API field or `<tool_use>` in the prompt |
-| `/models [id]` | Pick a model from the active account's live list · or switch directly (validated) |
-| `/secrets` · `/secrets set <name>` · `/secrets rm <name>` · `/secrets bind <ref> <host>` | Names and state of secrets (never values) · store one behind a mask · delete from the keyring · trust a key for a host of the project config |
-| `/doctor` | Where every value came from, which secrets resolve, what the project config holds back, config errors, file modes |
+|---|---|
+| `/accounts` · `/providers` | Accounts, routes and limits. <kbd>a</kbd> add, <kbd>Enter</kbd> details, <kbd>Space</kbd> enable, <kbd>e</kbd> limits and favourites, <kbd>d</kbd> remove, <kbd>r</kbd> main route, <kbd>h</kbd> decision history, <kbd>u</kbd> rebuild |
+| `/accounts add` · `/accounts enable` | Add-account wizard · turn the gateway on |
+| `/routes` · `/roles` | The same screen on route chains or role routes |
+| `/pin <account>[/model]` · `/pin off` | Keep this chat on one account · clear |
+| `/usage` | Per-account calls, failures, fallbacks, tokens, cache share (24 h) |
+| `/providers add …` · `/providers tools <name> <native\|prompt>` | One-line add · how an account declares tools |
+| `/models [id]` | Pick a model from the account's live list |
+| `/secrets` · `/secrets set\|rm <name>` · `/secrets bind <ref> <host>` | Secret names and state · store or delete one · trust a key for a project host |
+| `/doctor` | Where every value came from, which secrets resolve, what the project layer holds back |
 
 </details>
-
-<details open>
-<summary><b>Agents & tools</b></summary>
-
-| Command | Description |
-|---------|-------------|
-| `/agent <task>` · `/agents` | Launch a sub-agent · list and stop running agents |
-| `/goal` | Toggle the iterative goal-driven loop |
-| `/jobs [list\|kill <id>\|prune]` · `/ps` | Manage background jobs |
-| `/tools` · `/whitelist` | List tools · manage tool auto-approval |
-| `/mcp [add\|auth\|ttl <s>\|reload]` | MCP view · add a server (JSON / wizard / one-liner) · OAuth-authorize · cache TTL · reload |
-| `/skills [enable\|disable <name>]` | Manage skills |
-| `/rag [on\|off\|reload]` | Semantic matching: live status · full on/off switch · reinitialize (verify/re-download the model, re-embed skills + MCP tools + history) |
-
-</details>
-
 
 <details>
-<summary><b>Settings & misc</b></summary>
+<summary><b>Agents and tools</b></summary>
 
 | Command | Description |
-|---------|-------------|
-| `/rate <ms>\|<N>/min\|off` | Rate limit: ms between requests and/or max requests per minute |
-| `/retry <N\|on\|off\|-1>` | Max retries on API failure (-1 = infinite) |
-| `/update [channel stable\|dev]` · `/autoupdate [on\|off]` | Self-update now or pick the update channel · toggle the startup auto-check |
-| `/debug [on\|off]` | Toggle debug logging to `.dev/debug.log` (no args = switch) |
+|---|---|
+| `/agent <task>` · `/agents` | Launch a sub-agent · list and stop agents |
+| `/goal` | Toggle the worker / evaluator loop |
+| `/jobs [list\|kill <id>\|prune]` · `/ps` | Background jobs |
+| `/tools` · `/whitelist` | List tools · approval rules |
+| `/undo` | Revert the last file edit |
+| `/mcp [add\|auth\|ttl <s>\|reload]` | MCP servers |
+| `/skills [enable\|disable <name>]` | Skills |
+| `/rag [on\|off\|reload]` | Semantic matching |
+
+</details>
+
+<details>
+<summary><b>Server, settings and misc</b></summary>
+
+| Command | Description |
+|---|---|
+| `/serve [on\|off\|api <openai\|anthropic>]` · `/server <port>` | HTTP API server · its port |
+| `/rate <ms>\|<N>/min\|off` | Rate limit between requests |
+| `/retry <N\|on\|off\|-1>` | Retries on API failure (`-1` is unlimited) |
+| `/update [channel stable\|dev]` · `/autoupdate [on\|off]` | Self-update · startup check |
+| `/panel` · `/landing` · `/themes` | Side panel · home style · colour themes |
+| `/debug [on\|off]` | Debug log in `.dev/debug.log` |
 | `/help` · `/version` · `/quit` | Help · version · exit |
 
 </details>
 
 ## ⚙️ Configuration
 
-The shared config is **`~/.pooprusteek/config.toml`** on every platform. The old location is read once, during the first start after upgrading, and is not read afterwards:
+The shared config is `~/.pooprusteek/config.toml` on every platform. The old
+location is read once, on the first start after upgrading.
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
-| Shared config (new) | `~/.pooprusteek/config.toml` | `%USERPROFILE%\.pooprusteek\config.toml` | `~/.pooprusteek/config.toml` |
+| Shared config | `~/.pooprusteek/config.toml` | `%USERPROFILE%\.pooprusteek\config.toml` | `~/.pooprusteek/config.toml` |
 | Old config (migration only) | `~/.config/pooprusteek/config.toml` | `%APPDATA%\pooprusteek\config.toml` | `~/Library/Application Support/pooprusteek/config.toml` |
-| Data, cache, model | `~/.local/share/pooprusteek` | `%LOCALAPPDATA%\pooprusteek` (not roaming) | `~/Library/Application Support/pooprusteek` |
+| Data, cache, model | `~/.local/share/pooprusteek` | `%LOCALAPPDATA%\pooprusteek` | `~/Library/Application Support/pooprusteek` |
 
-`dirs::data_local_dir()` is used deliberately: the ~120 MB embedding model should not roam between machines. The first start copies user data by an explicit list and leaves everything else in the old folder; the old `config.toml` stays in place for rollback, with its secret values blanked once every reference is confirmed to read back from the keyring. Details and the full list: [`.memories/reference/CONFIG.md`](.memories/reference/CONFIG.md).
+The data folder is the non-roaming one on purpose, so the ~120 MB model does
+not travel between machines. Details:
+[`.memories/reference/CONFIG.md`](.memories/reference/CONFIG.md).
 
-**Two layers.** The shared file above, plus an optional project layer `.pooprusteek/config.toml`. The project layer is searched upwards from the launch folder to the git root; outside git only the launch folder itself counts. It overrides the shared file by key; `[[accounts]]` and `[[routes]]` merge by `id`. Because it can be committed, it holds **references, not secrets** — and it is untrusted: a project account gets a key only for a host you confirmed (`pooprusteek secrets bind`), and changes to where requests go wait for `pooprusteek trust`.
+```mermaid
+flowchart LR
+    G["~/.pooprusteek/config.toml<br/>shared layer"] --> M((merged config))
+    P[".pooprusteek/config.toml<br/>project layer, untrusted"] -- "overrides by key;<br/>accounts and routes by id" --> M
+    P -. "new request targets wait for<br/>pooprusteek trust" .-> T[trust]
+    K[(OS keyring)] -- "keyring:global/name" --> M
+```
 
-`--config <file>` replaces both layers for one run and is the only file written to; `--data-dir <dir>` moves sessions, logs and the index. Use both for harness runs and experiments.
+The project layer is searched upwards from the launch folder to the git root.
+Because it can be committed, it holds references, not secrets: a project
+account gets a key only for a host you confirmed (`pooprusteek secrets bind`),
+and changes to where requests go wait for `pooprusteek trust`. `--config <file>`
+replaces both layers for one run; `--data-dir <dir>` moves sessions, logs and
+the index.
 
-**Secrets.** Keys are not stored in the shared file. A secret field is one of `keyring:global/name` (the system credential store), `env:NAME`, `cmd:["op","read","…"]` (no shell; shared layer only), `file:/path` (shared layer only) or `none`. On first start, plain-text keys are moved into the keyring with a write → read-back → compare check; if the keyring is unavailable nothing is changed and `pooprusteek doctor` says why. The old config file and `config.toml.pre-gateway` never keep usable keys after that.
+A secret field is one of `keyring:global/name`, `env:NAME`,
+`cmd:["op","read","…"]` (no shell; shared layer only), `file:/path` (shared
+layer only) or `none`. On first start plain-text keys move into the keyring
+with a write, read-back and compare; if the keyring is unavailable nothing
+changes and `pooprusteek doctor` says why.
+
+<details>
+<summary><b>Example: accounts, a route and roles</b></summary>
 
 ```toml
 [gateway]
@@ -289,174 +501,241 @@ steps = [
 
 [roles]
 main = "coding"
-title = "cheap"                  # chat titles: first user message and first answer
+title = "cheap"                  # chat titles
 summary = "cheap"                # /compact
 evaluator = "cheap"              # GOAL evaluator
 ```
 
-The full annotated schema — limits, `allow_mixed_tools`, `[secrets.bindings]`, `[server]`, `[context]`, every section still read from the older files — is [`config.example.toml`](config.example.toml).
+The full annotated schema is [`config.example.toml`](config.example.toml).
+Other sections keep their old names: `[ui]`, `[agent]`, `[semantic]`,
+`[context]`, `[instructions]`.
 
-Other commands keep their old sections: `[ui]` (theme, glyphs), `[agent]` (steps, rate limits, retries), `[semantic]` (RAG), `[context]` (compaction), `[instructions]` (project rule files). `[[providers]]` and `active_provider` are still read so old files load, but they are no longer written; `/accounts` owns the new form.
+</details>
 
-> [!WARNING]
-> **Upgrading changes the config path and moves the data dir.** Editing the old `%APPDATA%` / `~/.config` file after the first start does nothing: it is a migration source and a rollback copy. The embedding model is downloaded again in the new data folder; sessions, history, `mcp.json`, checkpoints and exports are copied.
-
-### `doctor`, `secrets`, `trust`
+<details>
+<summary><b><code>doctor</code>, <code>secrets</code>, <code>trust</code></b></summary>
 
 ```bash
-pooprusteek doctor [--json] [--origins]   # layers, sources, secrets, problems; exit 1 on errors
+pooprusteek doctor [--json] [--origins]   # layers, sources, secrets, problems
 pooprusteek secrets list                  # names and state, never values
 pooprusteek secrets set openai-work       # value from stdin or a hidden prompt
-pooprusteek secrets test                  # write, read back, delete (also a long value)
+pooprusteek secrets test                  # write, read back, delete
 pooprusteek secrets rm openai-work
 pooprusteek secrets bind keyring:global/openai-work api.openai.com
-pooprusteek trust [--yes] [--revoke]      # confirm this project's .pooprusteek config
+pooprusteek trust [--yes] [--revoke]      # confirm this project's config
 ```
 
-`doctor` never prints a secret value: it names the reference, says whether it resolves, where each setting came from, what the project layer holds back, which accounts the gateway rejects and which files are readable by other users. `trust` records the SHA-256 of the project file in the shared config; editing the file asks again. Confirming the file does not hand over a key — that is `secrets bind`. The same project dialog appears in the TUI at startup and when the file changes.
+`doctor` names references without printing values, says whether each resolves,
+where every setting came from, what the project layer holds back and which
+files other users can read. `trust` records the SHA-256 of the project file;
+editing the file asks again.
 
-### What this does not protect against
+</details>
 
-The keyring keeps keys out of files, backups, cloud sync, commits, logs and accidental reads by the model. It does **not** protect against another process running as you. An agent with `bash` runs with your rights: it can read any file you can, inspect environment variables, call `secret-tool`, `security find-generic-password` or `cmdkey`, and reach the same keyring. Allowing `bash` allows that. `env:` is weaker still — every child process inherits the variable and on Linux it is visible in `/proc/<pid>/environ`. Administrators, malware and memory dumps are outside the threat model too. The model is blocked from writing `.pooprusteek/`, but `bash` is not, so a hostile repository can change the file while the process is running; the next `trust` check sees a different hash and asks again.
+> [!WARNING]
+> **Upgrading moves the config and the data dir.** After the first start the
+> old `%APPDATA%` / `~/.config` file is only a rollback copy. Sessions,
+> history, `mcp.json`, checkpoints and exports are copied; the embedding model
+> is downloaded again.
+
+> [!CAUTION]
+> **What the keyring does not protect against.** It keeps keys out of files,
+> backups, commits, logs and the model's casual reads. It does not stop another
+> process running as you. An agent with `bash` has your rights: it can call
+> `secret-tool`, `security find-generic-password` or `cmdkey` and read the same
+> keyring. `env:` is weaker still, since child processes inherit it.
 
 ## 🌐 Serving the gateway
 
-`/serve` (or `--serve`, `--proxy`) exposes the same accounts over an OpenAI-compatible HTTP API. With the gateway on:
+`/serve` (or `--serve`; `--proxy` without the TUI) exposes the same accounts on
+`127.0.0.1:7667` by default. Two dialects are available, chosen with
+`/serve api openai|anthropic` or `[server] api`:
 
-- Models are `auto/<route>` and `<account>/<model>`. A model that is not in this catalog answers 404 without touching an upstream.
-- A streaming request is held until the upstream produces its first text chunk, tool call or finish; a failure before that becomes a real HTTP status (`429` + `Retry-After`, `502`, `503`, `504`) and the fallback account's name is in the headers. After the first byte an error is sent as a frame in the stream and no second account is mixed in.
-- `x-pooprusteek-account`, `-model`, `-route`, `-fallback` and `-fallback-reason` name who answered and who failed before it. `GET /v1/pooprusteek/status` reports accounts, limits (source and age) and recent decisions behind the server key; without a key it is trimmed and loopback-only.
-- `POST /v1/embeddings` and `/v1/rerank` go to the named `<account>/<model>` when that account speaks the OpenAI protocol; `auto/…` is refused there (400).
-- `cli:*` accounts are never listed or selected. The Anthropic inbound dialect (`/v1/messages`) still answers 501.
+<table>
+<tr><th>OpenAI</th><th>Anthropic</th></tr>
+<tr>
+<td>
 
-The server key (`[server] api_key`) is a reference too. `pooprusteek doctor` warns if the server listens beyond loopback without one. CORS does not expose the `x-pooprusteek-*` headers, so a foreign web page cannot read the account names.
-
-## ⬆️ Self-update
-
-**`/update`** checks your update channel and installs a newer build. The
-binary is downloaded, verified against the release's `manifest.json`, staged
-next to the current one and swapped in. It takes effect on the next launch,
-because a running executable is renamed aside rather than overwritten.
-**`/autoupdate on`** runs the same check in the background on every startup
-(off by default, `[update] auto`).
-
-| Channel | Source | Installs when |
-|---|---|---|
-| `stable` (default) | the latest tagged release `vX.Y.Z` | its version is **newer** than yours; never downgrades |
-| `dev` | the rolling `dev` prerelease, rebuilt on every `develop` push | the binary differs from yours |
-
-Switch with `/update channel stable|dev` (`[update] channel`). In a
-`cargo run` dev build `/update` asks for confirmation first.
-
-Releases are cut with `scripts/release.sh patch|minor|major` (see
-[Releasing](#-releasing)). Integrity is guaranteed, authenticity isn't: trust
-rests on TLS + GitHub, and binaries aren't signed yet. The contract between the
-app and CI lives in
-[`.memories/reference/AUTO-UPDATE.md`](.memories/reference/AUTO-UPDATE.md).
-
-## 🔖 Releasing
-
-```sh
-bash scripts/release.sh minor      # or patch | major | 1.4.0; --dry-run to preview
+```bash
+curl http://127.0.0.1:7667/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "auto/main",
+       "messages": [{"role": "user",
+                     "content": "hi"}]}'
 ```
 
-The script checks that you're on a clean, up-to-date `develop` and that
-`CHANGELOG.md` has something under `[Unreleased]`. It then bumps `Cargo.toml`,
-turns `[Unreleased]` into the new version section, commits
-`chore(release): 🔖 Release vX.Y.Z`, tags it and pushes both. Pushing the tag
-starts `.github/workflows/release.yml`, which runs the checks and builds every
-platform plus the Windows installer. It publishes the GitHub release that the
-`stable` channel and `install.sh` read. Details:
-[`.memories/reference/RELEASING.md`](.memories/reference/RELEASING.md).
+</td>
+<td>
+
+```bash
+curl http://127.0.0.1:7667/v1/messages \
+  -H "x-api-key: $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "auto/main",
+       "max_tokens": 1024,
+       "messages": [{"role": "user",
+                     "content": "hi"}]}'
+```
+
+</td>
+</tr>
+</table>
+
+- Models are `auto/<route>` and `<account>/<model>`; anything else is 404
+  without touching an upstream.
+- A stream is held until the first text, tool call or finish, so a failure
+  before that is a real status (`429` + `Retry-After`, `502`, `503`, `504`;
+  the Anthropic dialect answers `529` for an overloaded upstream). After the
+  first byte an error is a frame in the stream.
+- `x-pooprusteek-account`, `-model`, `-route`, `-fallback` and
+  `-fallback-reason` name who answered. `GET /v1/pooprusteek/status` reports
+  accounts, limits and recent decisions behind the server key.
+- The Anthropic dialect takes text, `tool_use` and `tool_result` blocks and
+  refuses images and documents with 400.
+- `cli:*` accounts are never listed or selected.
+
+The server key (`[server] api_key`) is a reference too; `doctor` warns when the
+server listens beyond loopback without one.
 
 ## 🏗️ Architecture
 
-Pooprusteek runs on a single `tokio::select!` event loop. The agent runs in a **spawned task** and communicates only through `AppEvent`s and channels — it never touches UI state directly, so there are no render races. All CPU-heavy work (ONNX embeddings, SHA-3 proof-of-work) runs on blocking threads.
+One `tokio::select!` loop owns the UI. Each turn runs in a spawned task and
+talks to the app only through `AppEvent`s tagged with a `ConversationId`, so a
+background chat never writes into the focused one. ONNX embeddings and the
+SHA-3 proof-of-work run on blocking threads.
 
+```mermaid
+flowchart TB
+    subgraph App["App · one select! loop"]
+        UI[TUI render<br/>reads, never mutates]
+        Conv[Conversations<br/>messages · forked provider · agent task]
+    end
+    Conv -- TurnSpec --> RT["AgentRuntime::spawn"]
+    RT --> Loop[run_agent_loop]
+    Loop -- AppEvent --> Conv
+    Loop --> Tools[ToolRegistry]
+    Loop --> Sem[SemanticService<br/>skills · MCP tools · history]
+    Tools --> MCP[MCPManager<br/>stdio · HTTP · SSE · OAuth]
+    Loop --> GW[RoutedProvider]
+    GW --> DS[DeepSeek web<br/>PoW + SSE]
+    GW --> API[OpenAI · Anthropic · Gemini]
+    GW --> CLI[Claude Code · OpenCode CLI]
+    Serve["/serve<br/>OpenAI · Anthropic"] --> GW
 ```
-main ─ App (thin coordinator on a single select! loop)
-        ├─ AppState
-        │    └─ Conversations ── focused + background chats
-        │         each owns: messages · forked provider/session · agent task
-        ├─ AgentRuntime.spawn(TurnSpec) ── the one place a turn launches
-        │    └─ run_agent_loop ── LLM ↔ tools (events tagged by ConversationId)
-        │         ├─ semantic hint ── skills + MCP tools matched per prompt
-        │         └─ task tool ⇒ sub-agent (foreground) | detached (background)
-        ├─ SemanticService ── local hybrid index (e5-small ONNX + TF-IDF + RRF)
-        │    └─ corpora: skills · MCP tools · message history (persistent)
-        ├─ ToolRegistry ── bash · powershell · shell_* · skill · tool_search
-        │                  history_search · mcp__*
-        ├─ MCPManager   ── external tool servers (stdio / http / sse, OAuth)
-        ├─ gateway      ── accounts · routes · roles · limits · fallback · ledger
-        │    ├─ RoutedProvider ── the LLMProvider every turn and /serve call sees
-        │    └─ Backend impls ── API client · DeepSeek web · Claude/OpenCode CLI
-        ├─ providers    ── DeepSeek web (PoW + SSE) · OpenAI-compat · Anthropic · Gemini
-        │                  fork() ⇒ isolated session per conversation
-        ├─ secrets/     ── SecretStore (keyring) · references · redaction · migration
-        └─ TUI render ── reads the focused conversation; never mutates
-```
+
+<details>
+<summary><b>Source tree</b></summary>
 
 ```
 src/
-├── main.rs        — entry point, CLI flags, subcommands (secrets, doctor, trust, harness)
-├── app/           — coordinator: conversations, event loop, runtime, keys, goal,
-│                    multichat, accounts screen, search screen
-├── gateway/       — accounts/routes/roles, engine, routed provider, API/CLI backends,
-│                    limits, cooldown, ledger, pending build
-├── secrets/       — system keyring store, secret references, resolver, redaction
-├── provider/      — DeepSeek web API (auth, PoW, SSE, sessions), typed failures,
-│                    OpenAI-compat, Anthropic Messages and Gemini protocol clients
-├── agent/         — agent loop, sub-agent runner, tool-call parser
-├── semantic/      — local RAG: embedder, hybrid index, corpora, history store, evals
-├── tools/         — shell tools, PTY process registry, skill / tool_search / history_search
-├── mcp/           — MCP clients, transports, config discovery, manager, OAuth
-├── tui/           — ratatui UI: views, widgets, theme, markdown
-├── commands/      — slash commands (one file each)
-├── skills/        — skill discovery + injection
-├── acp/           — Agent Client Protocol server mode
-├── config/        — layered config, paths, save queue, migration, doctor/trust support
-└── cli/           — `secrets`, `doctor`, `trust`, `@file` mentions
+├── main.rs        entry point, flags, subcommands (secrets, doctor, trust, harness)
+├── app/           coordinator: conversations, event loop, runtime, keys, goal, screens
+├── agent/         agent loop, sub-agent runner, tool-call parser, repeat guard
+├── context/       compaction ladder: prune, session reset, step folding, /compact
+├── gateway/       accounts, routes, roles, routed provider, API and CLI backends, limits
+├── provider/      DeepSeek web (auth, PoW, SSE), OpenAI / Anthropic / Gemini clients
+├── secrets/       keyring store, references, resolver, redaction
+├── config/        layered config, paths, save queue, migration
+├── semantic/      embedder, hybrid index, corpora, history store, evals
+├── tools/         shell, PTY processes, files, skill / tool_search / history_search
+├── mcp/           MCP clients, transports, discovery, OAuth
+├── server/        /serve: transport, OpenAI and Anthropic dialects
+├── harness/       headless runs, scenarios, mock provider and CLI, mining
+├── tui/           ratatui views, widgets, theme, markdown
+├── commands/      slash commands, one file each
+├── skills/        skill discovery and injection
+├── acp/           Agent Client Protocol server
+└── cli/           secrets, doctor, trust, @file mentions
 ```
 
-> Want the deep dive? The repo ships a curated knowledge base in [`.memories/`](.memories/INDEX.md) — start at `INDEX.md`.
+</details>
 
-## 🔨 Building
+> [!TIP]
+> The repository ships a knowledge base for contributors and agents in
+> [`.memories/`](.memories/INDEX.md); start at `INDEX.md`.
+
+## 🧪 Development
 
 ```bash
-cargo build              # debug
-cargo build --release    # optimized (LTO, single codegen unit, stripped)
+cargo build                          # debug
+cargo build --release                # LTO, one codegen unit, stripped
+cargo test --bin pooprusteek         # 2181 tests on 2026-12-14, no network
+cargo clippy --bin pooprusteek -- -D warnings
+cargo test --bin pooprusteek semantic::eval -- --ignored --nocapture   # MRR evals
 ```
 
-## 🧪 Testing
+Agent behaviour has its own gate: the headless harness drives real turns
+without a terminal and answers every approval from a policy. Mock scenarios
+run against a scripted endpoint:
 
 ```bash
-cargo test --bin pooprusteek                              # 2000+ unit tests, no network
-cargo test semantic::eval -- --ignored --nocapture        # retrieval-quality evals (MRR);
-                                                          # downloads the embedding model once
+pooprusteek mock-provider --port 18811 --script sandbox/mock-scripts/<x>.toml
+pooprusteek --config <throwaway.toml> --data-dir .dev/run \
+    scenario sandbox/scenarios/mock/<x>.toml --repeat 3
 ```
 
-## 🛡️ Git hooks
+Always pass `--config` and `--data-dir`: without them a run uses your real
+token and writes into your sessions. Reference:
+[`.memories/reference/HARNESS.md`](.memories/reference/HARNESS.md).
 
-A pre-commit hook (`.githooks/pre-commit`) blocks commits that fail `cargo
-fmt -- --check`, `cargo clippy -D warnings`, or `cargo test`. Not wired up
-by default — enable it once per clone:
+<details>
+<summary><b>Git hooks, self-update and releases</b></summary>
 
-```bash
-git config core.hooksPath .githooks
-```
+**Pre-commit hook.** `.githooks/pre-commit` runs fmt, clippy and the tests.
+Enable it once per clone with `git config core.hooksPath .githooks`; skip it
+for one commit with `git commit --no-verify` (CI runs the same checks).
 
-Skip it for one commit (CI runs the same gates, so this only delays the
-failure, not avoids it):
+**Self-update.** `/update` downloads the build for your channel, checks it
+against the release's `manifest.json`, stages it next to the current binary and
+swaps it in on the next launch. `/autoupdate on` checks on every start.
 
-```bash
-git commit --no-verify
-```
+| Channel | Source | Installs when |
+|---|---|---|
+| `stable` (default) | the latest `vX.Y.Z` release | its version is newer; never downgrades |
+| `dev` | the rolling `dev` prerelease, rebuilt on every `develop` push | the binary differs |
+
+Integrity is checked, authenticity is not: binaries are not signed yet.
+
+**Releases.** `bash scripts/release.sh patch|minor|major` checks for a clean,
+up-to-date `develop` and a non-empty `[Unreleased]` in `CHANGELOG.md`, bumps
+`Cargo.toml`, tags `vX.Y.Z` and pushes. The tag starts `release.yml`, which
+builds five targets and the Windows installer. Details:
+[`.memories/reference/RELEASING.md`](.memories/reference/RELEASING.md).
+
+</details>
+
+## 🗺️ Roadmap
+
+- [x] Accounts, routes, roles and limits behind one router
+- [x] Anthropic Messages dialect in `/serve`
+- [x] Queue of typed messages survives a killed process
+- [x] Old steps of a long turn are folded into a summary
+- [ ] Agent mode for CLI accounts (the CLI uses its own tools)
+- [ ] Codex as a plain model
+- [ ] Route feed: which account answers, why, and what is next
+- [ ] Dry-run of a route decision and a postmortem of a refusal
+- [ ] Limit forecast and per-chat budget
+- [ ] Waiting for a limit reset instead of falling back
+
+The full list with reasons is in [`.memories/PLANS.md`](.memories/PLANS.md).
 
 ## 🙏 Acknowledgements
 
-- [**Poopseek**](https://github.com/aver005/poopseek) — the original TypeScript project this is a rewrite of.
-- [ratatui](https://ratatui.rs), [crossterm](https://github.com/crossterm-rs/crossterm), [tokio](https://tokio.rs), [fastembed-rs](https://github.com/Anush008/fastembed-rs), and the broader Rust ecosystem.
+- [**Poopseek**](https://github.com/aver005/poopseek), the TypeScript original.
+- [ratatui](https://ratatui.rs), [crossterm](https://github.com/crossterm-rs/crossterm),
+  [tokio](https://tokio.rs), [fastembed-rs](https://github.com/Anush008/fastembed-rs)
+  and the rest of the Rust ecosystem.
 
 ## 📄 License
 
-MIT
+[MIT](LICENSE) © 2026 Artemiy Averyanov
+
+<div align="right"><a href="#pooprusteek">↑ back to top</a></div>
+
+[^web-api]: The web API is the one chat.deepseek.com itself uses. It needs a
+    session token and a proof-of-work answer for each request; both are
+    handled locally.
+[^mrr]: Mean reciprocal rank on the labelled sets in `src/semantic/eval`.
+    Re-run with
+    `cargo test --bin pooprusteek semantic::eval -- --ignored --nocapture`.
