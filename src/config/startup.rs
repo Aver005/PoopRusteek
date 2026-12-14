@@ -606,6 +606,8 @@ mod tests {
         let root = dir("nolist");
         let (old, new) = (root.join("old"), root.join("new"));
         put(&old.join("sessions/s1.json"), "first");
+        // Метка округляет время вниз до миллисекунды: в одну миллисекунду s1 кажется новее.
+        std::thread::sleep(Duration::from_millis(20));
         choose_data_dir(Some(old.clone()), new.clone());
         let marker = new.join(paths::DATA_MARKER);
         let mut value: serde_json::Value =
