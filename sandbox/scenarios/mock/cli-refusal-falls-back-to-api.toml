@@ -10,6 +10,7 @@ max_steps = 3
 
 [expect]
 status = "completed"
+max_tool_errors = 0
 final_matches = ['Four']
 min_pass_rate = 1.0
 

@@ -15,9 +15,10 @@
 #   pooprusteek mock-provider --port 811 \
 #     --script sandbox/mock-scripts/rung-one-clears-tool-output.toml
 #
-# Three 12 000-char reads at ~4 000 budget tokens each cross 70% of an 11 000
-# usable window while the turn is still running, so the check that fires is
-# the per-step one, not a turn boundary.
+# Three 12 000-char reads at ~4 000 budget tokens each, on top of a ~6 000-token
+# system prompt, cross 70% of a 19 000 usable window while the turn is still
+# running, so the check that fires is the per-step one, not a turn boundary.
+# The window stays under 85%, so the in-turn step summary does not fire.
 name = "rung-one-clears-tool-output"
 description = "Rung 1 clears an old tool body once the window passes 70%"
 prompt = "Read alpha.txt, then beta.txt, then gamma.txt, then tell me what they are."
@@ -27,8 +28,9 @@ timeout = 120
 max_steps = 6
 
 [context]
-# 12000 - min(1000, max_tokens, 12000/2) = 11000 usable; the trigger is 7700.
-window = 12000
+# 20000 - min(1000, max_tokens, 20000/2) = 19000 usable; the trigger is 13300.
+# 12000 stopped fitting once the system prompt grew: one read already passed 85%.
+window = 20000
 reserved_tokens = 1000
 # Explicit, because the derived tail is `clamp(usable / 4, 2000..15000)` and a
 # 2000-token floor would protect most of a small window — rung 1 would then
@@ -42,6 +44,8 @@ auto_compact = true
 [expect]
 status = "completed"
 tools_used = ["read_file"]
+# Ошибка инструмента при `tools_used` не заметна: считается вызов, а не итог.
+max_tool_errors = 0
 no_malformed = true
 min_pass_rate = 1.0
 

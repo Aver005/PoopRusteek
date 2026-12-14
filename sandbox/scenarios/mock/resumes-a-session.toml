@@ -23,6 +23,7 @@ max_steps = 3
 
 [expect]
 status = "completed"
+max_tool_errors = 0
 min_pass_rate = 1.0
 
 [[expect.trace]]

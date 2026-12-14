@@ -11,6 +11,8 @@ max_steps = 6
 [expect]
 status = "completed"
 tools_used = ["bash"]
+# Битый вызов не доходит до инструмента, ошибок исполнения быть не должно.
+max_tool_errors = 0
 final_matches = ['0\.4\.2']
 # The point of the scenario: exactly the scripted mistake, then recovery.
 min_pass_rate = 1.0
