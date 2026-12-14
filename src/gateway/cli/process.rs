@@ -199,7 +199,7 @@ pub async fn run_streaming(
         .take()
         .map(|stdin| AbortOnDrop::spawn(write_stdin(stdin, launch.stdin.clone())));
     let stderr_kept: Shared = Arc::default();
-    let _stderr = child
+    let stderr_reader = child
         .stderr
         .take()
         .map(|pipe| AbortOnDrop::spawn(keep_head(pipe, Arc::clone(&stderr_kept), STDERR_KEEP)));
@@ -290,6 +290,10 @@ pub async fn run_streaming(
     // Дерево гасим всегда: корень мог выйти, а внук остаться; затем освобождаем корень.
     drop(tree);
     let _ = reap(&mut child).await;
+    // Читатель мог не дойти до конца трубы: без этого хвост stderr терялся (CI на macOS).
+    if let Some(mut reader) = stderr_reader {
+        let _ = tokio::time::timeout(DRAIN, &mut reader).await;
+    }
     let stderr = shared_text(&stderr_kept);
     Ran {
         end,
