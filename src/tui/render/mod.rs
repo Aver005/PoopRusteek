@@ -190,7 +190,13 @@ fn draw_chat_screen(
         regions.dock.height > 0 || regions.sidebar.is_some(),
     );
     if state.autocomplete.visible {
-        modals::render_autocomplete(frame, regions.input_box, state, theme);
+        let bounds = Rect::new(
+            area.x,
+            regions.header.bottom(),
+            area.width,
+            regions.footer.y.saturating_sub(regions.header.bottom()),
+        );
+        modals::render_autocomplete(frame, regions.input_box, bounds, state, theme);
     }
     cursor
 }

@@ -237,7 +237,7 @@ fn draw_center(
         );
     }
     if state.autocomplete.visible {
-        modals::render_autocomplete(frame, input_box, state, theme);
+        modals::render_autocomplete(frame, input_box, body, state, theme);
     }
     cursor
 }
@@ -371,7 +371,7 @@ fn draw_sheet(
     let field = Rect::new(plan.x, y, plan.width, plan.input_rows).intersection(body);
     let cursor = input::render_input(frame, field, state, theme);
     if state.autocomplete.visible {
-        modals::render_autocomplete(frame, field, state, theme);
+        modals::render_autocomplete(frame, field, body, state, theme);
     }
     cursor
 }
@@ -450,6 +450,28 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// В окне 40x10 поле стоит у самого верха: подсказки не ложатся на шапку и подвал.
+    #[test]
+    fn autocomplete_keeps_the_header_and_footer_in_a_small_window() {
+        for style in [LandingStyle::Center, LandingStyle::Sheet] {
+            let mut state = state_with(3);
+            let before = screen(&state, style, 40, 10);
+            state.autocomplete.items = (0..4)
+                .map(|n| crate::commands::CommandSuggestion {
+                    name: format!("cmd{n}"),
+                    description: "demo".to_string(),
+                    usage: String::new(),
+                })
+                .collect();
+            state.autocomplete.visible = true;
+            let after = screen(&state, style, 40, 10);
+            let (before, after): (Vec<_>, Vec<_>) =
+                (before.lines().collect(), after.lines().collect());
+            assert_eq!(before[0], after[0], "шапка, {style:?}");
+            assert_eq!(before[9], after[9], "подвал, {style:?}");
+        }
     }
 
     #[test]

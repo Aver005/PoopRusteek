@@ -588,11 +588,32 @@ fn render_question(frame: &mut Frame, area: Rect, qs: &QuestionState, theme: &Th
 
 const AUTOCOMPLETE_VISIBLE: usize = 8;
 
-/// Подсказки команд и файлов над полем ввода. `anchor` — рамка поля:
-/// окно встаёт прямо над ней и ничего из ввода не перекрывает.
+/// Место под окно подсказок: над полем, иначе под ним, иначе на большей
+/// стороне с обрезкой. Не выходит за `bounds`; нет места под рамку и строку - `None`.
+fn autocomplete_rect(anchor: Rect, bounds: Rect, w: u16, h: u16) -> Option<Rect> {
+    const MIN_H: u16 = 3;
+    let above = anchor.y.saturating_sub(bounds.y);
+    let below = bounds.bottom().saturating_sub(anchor.bottom());
+    let (y, h) = if h <= above {
+        (anchor.y - h, h)
+    } else if h <= below {
+        (anchor.bottom(), h)
+    } else if above >= below && above >= MIN_H {
+        (anchor.y - above, above)
+    } else if below >= MIN_H {
+        (anchor.bottom(), below)
+    } else {
+        return None;
+    };
+    Some(Rect::new(anchor.x, y, w, h))
+}
+
+/// Подсказки команд и файлов у поля ввода. `anchor` — рамка поля, `bounds` —
+/// область между шапкой и подвалом: окно не выходит за неё и не перекрывает ввод.
 pub(super) fn render_autocomplete(
     frame: &mut Frame,
     anchor: Rect,
+    bounds: Rect,
     state: &AppState,
     theme: &Theme,
 ) {
@@ -622,8 +643,9 @@ pub(super) fn render_autocomplete(
         .min(72)
         .max((max_name_width + 28) as u16)
         .min(anchor.width);
-    let popup_h = popup_h.min(anchor.y.saturating_sub(1).max(3));
-    let popup_area = Rect::new(anchor.x, anchor.y.saturating_sub(popup_h), popup_w, popup_h);
+    let Some(popup_area) = autocomplete_rect(anchor, bounds, popup_w, popup_h) else {
+        return;
+    };
 
     let title = if is_file { " Files " } else { " Commands " };
     let block = modal_block(title, theme.border_focus, theme);
@@ -678,4 +700,26 @@ pub(super) fn render_autocomplete(
         Paragraph::new(lines).style(Style::default().bg(theme.panel)),
         inner,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::autocomplete_rect;
+    use ratatui::layout::Rect;
+
+    #[test]
+    fn autocomplete_goes_above_then_below_and_stays_in_bounds() {
+        let anchor = Rect::new(0, 10, 40, 4);
+        let at = |top: u16, bottom: u16, h: u16| {
+            autocomplete_rect(anchor, Rect::new(0, top, 40, bottom - top), 40, h)
+        };
+        // Над полем хватает места.
+        assert_eq!(at(3, 30, 5), Some(Rect::new(0, 5, 40, 5)));
+        // Сверху тесно (шапка до строки 8) - уходит под поле.
+        assert_eq!(at(8, 30, 5), Some(Rect::new(0, 14, 40, 5)));
+        // Нигде целиком - берётся большая сторона с обрезкой.
+        assert_eq!(at(8, 17, 5), Some(Rect::new(0, 14, 40, 3)));
+        // Ни рамки со строкой сверху, ни снизу - не рисуется.
+        assert_eq!(at(9, 15, 5), None);
+    }
 }
