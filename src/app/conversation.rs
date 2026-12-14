@@ -302,6 +302,17 @@ impl Conversation {
     ///
     /// Только по id вызова, никогда по индексу: цикл агента работает на копии
     /// без `ui_only`-сообщений, так что списки не совпадают.
+    /// Свернуть старые шаги хода так же, как их свернул цикл.
+    pub fn summarize_steps(
+        &mut self,
+        span: &crate::context::steps::StepSpan,
+        summary: &crate::provider::ChatMessage,
+    ) {
+        if let Some(range) = crate::context::steps::span_range(&self.messages, span) {
+            crate::context::steps::replace_range(&mut self.messages, range, summary.clone());
+        }
+    }
+
     pub fn clear_tool_output(&mut self, cleared: &[(String, String)]) {
         for (tool_call_id, marker) in cleared {
             if let Some(message) = self

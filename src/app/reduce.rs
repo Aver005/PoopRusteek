@@ -77,6 +77,7 @@ pub fn turn_end(event: &AgentEvent) -> Option<TurnEnd> {
         | AgentEvent::ToolDone { .. }
         | AgentEvent::ToolError { .. }
         | AgentEvent::ToolOutputCleared { .. }
+        | AgentEvent::StepsSummarized { .. }
         | AgentEvent::SessionReset { .. }
         | AgentEvent::ContextUsage(_) => None,
     }
@@ -127,6 +128,10 @@ pub fn apply(conversation: &mut Conversation, event: &AgentEvent) -> Option<Turn
         }
         AgentEvent::ToolOutputCleared { cleared, .. } => {
             conversation.clear_tool_output(cleared);
+            None
+        }
+        AgentEvent::StepsSummarized { span, summary, .. } => {
+            conversation.summarize_steps(span, summary);
             None
         }
         AgentEvent::Done(_) => {

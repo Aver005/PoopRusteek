@@ -137,6 +137,14 @@ pub enum AgentEvent {
         /// Чем засеется новая сессия.
         after_tokens: u32,
     },
+    /// Старые шаги хода свёрнуты в сводку (`context::steps`). Ту же правку
+    /// применяет каждый потребитель: шаги названы id вызовов, а не индексами.
+    StepsSummarized {
+        span: crate::context::steps::StepSpan,
+        summary: ChatMessage,
+        before_tokens: u32,
+        after_tokens: u32,
+    },
     /// Насколько было заполнено окно для только что отправленного запроса.
     ContextUsage(u32),
 }

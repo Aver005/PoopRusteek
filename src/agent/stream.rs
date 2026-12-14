@@ -95,6 +95,8 @@ pub struct StreamOutcome {
     pub end: StreamEnd,
     /// Тип отказа провайдера, если `end` — `ProviderError` и тип известен.
     pub failure: Option<StreamFailure>,
+    /// Расход, который сообщил сервер; OpenAI шлёт его отдельным чанком после stop.
+    pub usage: Option<crate::provider::Usage>,
 }
 
 /// Класс отказа и просьба подождать: то, что теряет `ProviderError(String)`.
@@ -191,6 +193,7 @@ async fn collect(
     // Аргументы вызовов считаются в тот же потолок, что и текст: иначе
     // сломанный эндпоинт мог бы лить их без границы.
     let mut tool_call_bytes = 0usize;
+    let mut usage = None;
     loop {
         match tokio::time::timeout(idle_timeout(), rx.recv()).await {
             Err(_) => {
@@ -201,10 +204,14 @@ async fn collect(
                     stop_reason,
                     end: StreamEnd::IdleTimeout,
                     failure: None,
+                    usage,
                 };
             }
             Ok(None) => break,
             Ok(Some(chunk)) => {
+                if chunk.usage.is_some() {
+                    usage = chunk.usage;
+                }
                 if !chunk.content.is_empty() {
                     text.push_str(&chunk.content);
                     if text.len() > MAX_STREAM_BYTES {
@@ -215,6 +222,7 @@ async fn collect(
                             stop_reason,
                             end: StreamEnd::ProviderError(oversized_stream_message()),
                             failure: None,
+                            usage,
                         };
                     }
                     on_progress(&text);
@@ -240,6 +248,7 @@ async fn collect(
                                 MAX_STREAM_BYTES / (1024 * 1024)
                             )),
                             failure: None,
+                            usage,
                         };
                     }
                 }
@@ -265,6 +274,12 @@ async fn collect(
     } else {
         Some((&mut stream_task).await)
     };
+    // Задача дописала канал до конца: чанк расхода после stop лежит в нём.
+    while let Ok(chunk) = rx.try_recv() {
+        if chunk.usage.is_some() {
+            usage = chunk.usage;
+        }
+    }
     let failure = match &joined {
         Some(Ok(Err(error))) => StreamFailure::of(error),
         _ => None,
@@ -284,6 +299,7 @@ async fn collect(
         stop_reason,
         end,
         failure,
+        usage,
     }
 }
 
@@ -379,6 +395,57 @@ mod tests {
         .expect("collect_stream must not wait forever after a stop chunk");
         assert_eq!(outcome.text, "done");
         assert_eq!(outcome.verdict(), StreamVerdict::Ok);
+    }
+
+    /// Как OpenAI: расход приходит отдельным чанком уже после stop.
+    struct UsageAfterStop;
+
+    #[async_trait::async_trait]
+    impl LLMProvider for UsageAfterStop {
+        async fn complete(
+            &self,
+            _request: CompletionRequest,
+        ) -> crate::error::AppResult<crate::provider::CompletionResponse> {
+            unreachable!("collect_stream streams")
+        }
+
+        async fn complete_stream(
+            &self,
+            _request: CompletionRequest,
+            tx: mpsc::UnboundedSender<crate::provider::CompletionChunk>,
+        ) -> crate::error::AppResult<()> {
+            let _ = tx.send(crate::provider::CompletionChunk {
+                content: "done".to_string(),
+                finish_reason: Some("stop".to_string()),
+                ..Default::default()
+            });
+            let _ = tx.send(crate::provider::CompletionChunk {
+                usage: Some(crate::provider::Usage {
+                    prompt_tokens: 900,
+                    completion_tokens: 100,
+                    total_tokens: 1000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            Ok(())
+        }
+
+        fn model(&self) -> &str {
+            "usage-after-stop"
+        }
+
+        fn fork(&self) -> Arc<dyn LLMProvider> {
+            Arc::new(UsageAfterStop)
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_sent_after_the_stop_chunk_is_kept() {
+        let provider: Arc<dyn LLMProvider> = Arc::new(UsageAfterStop);
+        let outcome = collect_stream(&provider, request(), |_| {}).await;
+        assert_eq!(outcome.text, "done");
+        assert_eq!(outcome.usage.map(|usage| usage.prompt_tokens), Some(900));
     }
 
     /// Говорит, какой чат видит задача стрима.

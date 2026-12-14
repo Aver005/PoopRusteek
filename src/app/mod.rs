@@ -84,6 +84,13 @@ fn status_for(event: &AgentEvent) -> Option<String> {
         } => format!(
             "Started a fresh provider session, re-seeding ~{after_tokens} tokens instead of ~{before_tokens}"
         ),
+        AgentEvent::StepsSummarized {
+            before_tokens,
+            after_tokens,
+            ..
+        } => format!(
+            "Folded earlier steps into a summary: ~{before_tokens} → ~{after_tokens} tokens"
+        ),
         AgentEvent::BeginAssistantMessage
         | AgentEvent::Chunk(_)
         | AgentEvent::Message(_)
