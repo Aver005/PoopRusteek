@@ -101,6 +101,12 @@ pub fn plan_prune(messages: &[ChatMessage], protect_tokens: u32, spill_dir: &Pat
     victims
 }
 
+/// Smallest gain worth a rewrite of the history: a tenth of the usable window.
+/// A rewrite drops the server's prompt cache, so crumbs cost more than they free.
+pub fn min_worthwhile_gain(usable: u32) -> u32 {
+    usable / 10
+}
+
 /// Tokens the plan would free — the caller decides whether that is worth a
 /// rewrite of the history.
 pub fn freed_tokens(messages: &[ChatMessage], victims: &[usize]) -> u32 {
@@ -225,6 +231,12 @@ mod tests {
         assert_eq!(freed_tokens(&messages, &[0]), 100);
         assert_eq!(freed_tokens(&messages, &[0, 1]), 300);
         assert_eq!(freed_tokens(&messages, &[]), 0);
+    }
+
+    #[test]
+    fn a_rewrite_must_free_a_tenth_of_the_usable_window() {
+        assert_eq!(min_worthwhile_gain(45_000), 4_500);
+        assert_eq!(min_worthwhile_gain(0), 0);
     }
 
     #[test]

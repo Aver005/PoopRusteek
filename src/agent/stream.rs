@@ -11,13 +11,32 @@
 //! stopless stream as a provider error (with a tool-call salvage path),
 //! while a sub-agent deliberately does not.
 
+use crate::provider::failure::FailureClass;
 use crate::provider::{CompletionRequest, LLMProvider, ToolCall};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-/// How long a stream may stay silent before the turn is cancelled.
+/// How long a stream may stay silent before the turn is cancelled, unless
+/// `[agent] stream_idle_timeout_secs` says otherwise.
 pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The silence limit in force: a local model reading a long prompt sends
+/// nothing for minutes, so the config may raise it for the whole process.
+static IDLE_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(STREAM_IDLE_TIMEOUT.as_secs());
+
+/// Set the silence limit for this process. `0` keeps the current one.
+pub fn set_idle_timeout(secs: u64) {
+    if secs > 0 {
+        IDLE_TIMEOUT_SECS.store(secs, Ordering::Relaxed);
+    }
+}
+
+/// The silence limit every stream reader uses.
+pub fn idle_timeout() -> Duration {
+    Duration::from_secs(IDLE_TIMEOUT_SECS.load(Ordering::Relaxed))
+}
 
 /// Hard cap on the accumulated stream text. Real turns are bounded by
 /// `max_tokens` (tens of KB); this only exists so a broken or hostile
@@ -33,7 +52,7 @@ pub(crate) const AFTER_STOP_GRACE: Duration = Duration::from_secs(5);
 pub fn idle_timeout_message() -> String {
     format!(
         "no data from the provider for {}s",
-        STREAM_IDLE_TIMEOUT.as_secs()
+        idle_timeout().as_secs()
     )
 }
 
@@ -47,7 +66,7 @@ pub fn oversized_stream_message() -> String {
 
 /// How the spawned `complete_stream` task ended.
 pub enum StreamEnd {
-    /// No chunk arrived within [`STREAM_IDLE_TIMEOUT`]; the stream task was
+    /// No chunk arrived within [`idle_timeout`]; the stream task was
     /// aborted. `text` holds whatever arrived before the stall.
     IdleTimeout,
     /// The provider task returned `Ok(())`. Note this alone does not mean a
@@ -74,6 +93,26 @@ pub struct StreamOutcome {
     /// сам, без неё.
     pub stop_reason: Option<String>,
     pub end: StreamEnd,
+    /// Тип отказа провайдера, если `end` — `ProviderError` и тип известен.
+    pub failure: Option<StreamFailure>,
+    /// Расход, который сообщил сервер; OpenAI шлёт его отдельным чанком после stop.
+    pub usage: Option<crate::provider::Usage>,
+}
+
+/// Класс отказа и просьба подождать: то, что теряет `ProviderError(String)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamFailure {
+    pub class: FailureClass,
+    pub retry_after: Option<Duration>,
+}
+
+impl StreamFailure {
+    fn of(error: &crate::error::AppError) -> Option<Self> {
+        Some(Self {
+            class: error.failure_class()?,
+            retry_after: error.retry_after(),
+        })
+    }
 }
 
 /// Как понимать конец стрима. Что с этим делать — дело цикла: главный считает
@@ -85,7 +124,7 @@ pub enum StreamVerdict {
     /// Закрылся штатно, но не по своей воле: кончились токены (`length`),
     /// сработал фильтр. Ответ есть и он годен — просто неполный.
     Finished(String),
-    /// Данных не было [`STREAM_IDLE_TIMEOUT`].
+    /// Данных не было [`idle_timeout`].
     IdleTimeout,
     /// Закрылся чисто, но без stop — провайдер ушёл посреди ответа.
     ClosedWithoutStop,
@@ -137,8 +176,14 @@ async fn collect(
     let stream_provider = Arc::clone(provider);
     // Гард, а не голый хэндл: отменённый ход роняет этот future, и задача
     // стрима умирает с ним, а не дочитывает ответ сиротой. Ранние `return` тоже.
+    // Отдельная задача теряет чат хода; шлюзу он нужен, чтобы положить шов в свой чат.
+    let chat = crate::gateway::handle::current_chat();
     let mut stream_task = crate::util::AbortOnDrop::spawn(async move {
-        stream_provider.complete_stream(request, tx).await
+        let call = stream_provider.complete_stream(request, tx);
+        match chat {
+            Some(chat) => crate::gateway::handle::with_chat(chat, call).await,
+            None => call.await,
+        }
     });
 
     let mut text = String::new();
@@ -148,8 +193,9 @@ async fn collect(
     // Аргументы вызовов считаются в тот же потолок, что и текст: иначе
     // сломанный эндпоинт мог бы лить их без границы.
     let mut tool_call_bytes = 0usize;
+    let mut usage = None;
     loop {
-        match tokio::time::timeout(STREAM_IDLE_TIMEOUT, rx.recv()).await {
+        match tokio::time::timeout(idle_timeout(), rx.recv()).await {
             Err(_) => {
                 return StreamOutcome {
                     text,
@@ -157,10 +203,15 @@ async fn collect(
                     tool_calls,
                     stop_reason,
                     end: StreamEnd::IdleTimeout,
+                    failure: None,
+                    usage,
                 };
             }
             Ok(None) => break,
             Ok(Some(chunk)) => {
+                if chunk.usage.is_some() {
+                    usage = chunk.usage;
+                }
                 if !chunk.content.is_empty() {
                     text.push_str(&chunk.content);
                     if text.len() > MAX_STREAM_BYTES {
@@ -170,6 +221,8 @@ async fn collect(
                             tool_calls,
                             stop_reason,
                             end: StreamEnd::ProviderError(oversized_stream_message()),
+                            failure: None,
+                            usage,
                         };
                     }
                     on_progress(&text);
@@ -194,6 +247,8 @@ async fn collect(
                                 "tool-call arguments exceeded {} MiB — aborted",
                                 MAX_STREAM_BYTES / (1024 * 1024)
                             )),
+                            failure: None,
+                            usage,
                         };
                     }
                 }
@@ -219,6 +274,16 @@ async fn collect(
     } else {
         Some((&mut stream_task).await)
     };
+    // Задача дописала канал до конца: чанк расхода после stop лежит в нём.
+    while let Ok(chunk) = rx.try_recv() {
+        if chunk.usage.is_some() {
+            usage = chunk.usage;
+        }
+    }
+    let failure = match &joined {
+        Some(Ok(Err(error))) => StreamFailure::of(error),
+        _ => None,
+    };
     let end = match joined {
         None | Some(Ok(Ok(()))) => StreamEnd::Completed,
         Some(Ok(Err(error))) => StreamEnd::ProviderError(error.to_string()),
@@ -233,6 +298,8 @@ async fn collect(
         tool_calls,
         stop_reason,
         end,
+        failure,
+        usage,
     }
 }
 
@@ -301,6 +368,7 @@ mod tests {
                 content: "done".to_string(),
                 tool_calls: Vec::new(),
                 finish_reason: Some("stop".to_string()),
+                usage: None,
             });
             std::future::pending().await
         }
@@ -327,6 +395,104 @@ mod tests {
         .expect("collect_stream must not wait forever after a stop chunk");
         assert_eq!(outcome.text, "done");
         assert_eq!(outcome.verdict(), StreamVerdict::Ok);
+    }
+
+    /// Как OpenAI: расход приходит отдельным чанком уже после stop.
+    struct UsageAfterStop;
+
+    #[async_trait::async_trait]
+    impl LLMProvider for UsageAfterStop {
+        async fn complete(
+            &self,
+            _request: CompletionRequest,
+        ) -> crate::error::AppResult<crate::provider::CompletionResponse> {
+            unreachable!("collect_stream streams")
+        }
+
+        async fn complete_stream(
+            &self,
+            _request: CompletionRequest,
+            tx: mpsc::UnboundedSender<crate::provider::CompletionChunk>,
+        ) -> crate::error::AppResult<()> {
+            let _ = tx.send(crate::provider::CompletionChunk {
+                content: "done".to_string(),
+                finish_reason: Some("stop".to_string()),
+                ..Default::default()
+            });
+            let _ = tx.send(crate::provider::CompletionChunk {
+                usage: Some(crate::provider::Usage {
+                    prompt_tokens: 900,
+                    completion_tokens: 100,
+                    total_tokens: 1000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            Ok(())
+        }
+
+        fn model(&self) -> &str {
+            "usage-after-stop"
+        }
+
+        fn fork(&self) -> Arc<dyn LLMProvider> {
+            Arc::new(UsageAfterStop)
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_sent_after_the_stop_chunk_is_kept() {
+        let provider: Arc<dyn LLMProvider> = Arc::new(UsageAfterStop);
+        let outcome = collect_stream(&provider, request(), |_| {}).await;
+        assert_eq!(outcome.text, "done");
+        assert_eq!(outcome.usage.map(|usage| usage.prompt_tokens), Some(900));
+    }
+
+    /// Говорит, какой чат видит задача стрима.
+    struct ReportsItsChat;
+
+    #[async_trait::async_trait]
+    impl LLMProvider for ReportsItsChat {
+        async fn complete(
+            &self,
+            _request: CompletionRequest,
+        ) -> crate::error::AppResult<crate::provider::CompletionResponse> {
+            unreachable!("collect_stream streams")
+        }
+
+        async fn complete_stream(
+            &self,
+            _request: CompletionRequest,
+            tx: mpsc::UnboundedSender<crate::provider::CompletionChunk>,
+        ) -> crate::error::AppResult<()> {
+            let seen = crate::gateway::handle::current_chat();
+            let _ = tx.send(crate::provider::CompletionChunk {
+                content: format!("{seen:?}"),
+                tool_calls: Vec::new(),
+                finish_reason: Some("stop".to_string()),
+                usage: None,
+            });
+            Ok(())
+        }
+
+        fn model(&self) -> &str {
+            "reports"
+        }
+
+        fn fork(&self) -> Arc<dyn LLMProvider> {
+            Arc::new(ReportsItsChat)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_stream_task_keeps_the_chat_of_its_turn() {
+        let provider: Arc<dyn LLMProvider> = Arc::new(ReportsItsChat);
+        let inside =
+            crate::gateway::handle::with_chat(7, collect_stream(&provider, request(), |_| {}))
+                .await;
+        assert_eq!(inside.text, "Some(7)", "the chat id crosses the spawn");
+        let outside = collect_stream(&provider, request(), |_| {}).await;
+        assert_eq!(outside.text, "None", "no turn, no chat");
     }
 
     #[tokio::test]

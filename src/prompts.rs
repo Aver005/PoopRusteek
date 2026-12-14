@@ -84,6 +84,35 @@ mod tests {
         );
     }
 
+    /// Потолок на то, что реально уходит модели: промпт, собранный `build` из
+    /// шаблонов и определений всех встроенных инструментов, без навыков и MCP.
+    #[tokio::test]
+    async fn assembled_system_prompt_stays_within_byte_budget() {
+        use crate::app::system_prompt::{PromptInputs, build};
+        // 18 871 байт на 2026-12-14 плюс около 10% запаса.
+        const BUDGET: usize = 21_000;
+        let prompts = load_prompt_files();
+        let tools = crate::tools::registry::ToolRegistry::new();
+        let mcp = tokio::sync::Mutex::new(crate::mcp::MCPManager::new());
+        let prompt = build(PromptInputs {
+            prompts: &prompts,
+            skills: &[],
+            skills_injection: Default::default(),
+            tools: &tools,
+            mcp: &mcp,
+            mcp_schema_mode: Default::default(),
+            workspace: "/work",
+            project_instructions: "",
+            native_tools: false,
+        })
+        .await;
+        assert!(
+            prompt.len() < BUDGET,
+            "assembled system prompt is {} bytes (budget {BUDGET}); set BUDGET to size + ~10%",
+            prompt.len()
+        );
+    }
+
     #[test]
     fn debug_build_reads_the_source_checkout() {
         // Тесты — debug-сборка: файл из исходников совпадает со встроенным.

@@ -1,11 +1,45 @@
 pub mod anthropic_client;
 pub mod anthropic_compat;
 pub(crate) mod compat_client;
+#[cfg(test)]
+mod compat_http_tests;
 pub mod deepseek;
+pub mod failure;
 
 /// Сколько провайдер ждёт следующего байта ответа. Строго короче сторожа
-/// простоя хода (`agent::stream::STREAM_IDLE_TIMEOUT`), чтобы причину назвал он.
-pub const PROVIDER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+/// простоя хода (`agent::stream::idle_timeout`), чтобы причину назвал он.
+pub fn provider_read_timeout() -> std::time::Duration {
+    read_timeout_for(crate::agent::stream::idle_timeout())
+}
+
+/// На полминуты короче сторожа, но не меньше его половины: при коротком сроке
+/// вычитание оставило бы провайдеру ноль.
+fn read_timeout_for(idle: std::time::Duration) -> std::time::Duration {
+    idle.saturating_sub(std::time::Duration::from_secs(30))
+        .max(idle / 2)
+}
+
+#[cfg(test)]
+mod read_timeout_tests {
+    use super::read_timeout_for;
+    use std::time::Duration;
+
+    #[test]
+    fn the_provider_gives_up_before_the_turn_watchdog() {
+        assert_eq!(
+            read_timeout_for(Duration::from_secs(120)),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            read_timeout_for(Duration::from_secs(600)),
+            Duration::from_secs(570)
+        );
+        assert_eq!(
+            read_timeout_for(Duration::from_secs(40)),
+            Duration::from_secs(20)
+        );
+    }
+}
 #[cfg(test)]
 pub mod fake;
 pub mod gemini_client;
@@ -108,6 +142,10 @@ pub struct ChatMessage {
     /// объявивших их вызовов.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,
+    /// Рассуждения модели перед этим ответом. Хранятся, только когда провайдер
+    /// просит их обратно ([`LLMProvider::keeps_reasoning`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
     /// Полные пути двоичных файлов (PDF, картинки), которые провайдер
     /// прикладывает сам: текст из них извлекает сервер ([`LLMProvider::accepts_attachment`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -137,8 +175,6 @@ pub struct ChatMessage {
     pub think_elapsed_secs: f64,
     #[serde(skip)]
     pub references_count: u32,
-    #[serde(skip)]
-    pub search_triggered: bool,
 }
 
 fn now_rfc3339() -> String {
@@ -157,6 +193,7 @@ impl ChatMessage {
             role,
             content: content.to_string(),
             tool_calls: Vec::new(),
+            reasoning: None,
             attachments: Vec::new(),
             name: None,
             tool_call_id: None,
@@ -169,7 +206,6 @@ impl ChatMessage {
             status: None,
             think_elapsed_secs: 0.0,
             references_count: 0,
-            search_triggered: false,
         }
     }
 
@@ -254,7 +290,7 @@ pub struct RemoteSessionInfo {
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AttachedFile {
     pub display_name: String,
     pub path: String,
@@ -281,13 +317,17 @@ pub struct CompletionRequest {
     pub stream: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CompletionChunk {
     pub content: String,
     /// Вызовы, собранные протоколом из фрагментов стрима. Приходят только
     /// целиком: частичный JSON наверх не поднимается.
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
+    /// Настоящий расход, когда сервер его сообщил. Anthropic и Gemini кладут его
+    /// в терминальный чанк, OpenAI — в отдельный чанк после него: кто читает
+    /// только до `finish_reason`, его не увидит.
+    pub usage: Option<Usage>,
 }
 
 #[derive(Debug, Clone)]
@@ -300,11 +340,21 @@ pub struct CompletionResponse {
     pub usage: Option<Usage>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Расход токенов. `prompt_tokens` — весь вход, включая кэш; разбивка ниже.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub total_tokens: u32,
+    /// Часть входа, прочитанная из кэша.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u32>,
+    /// Часть входа, записанная в кэш.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u32>,
+    /// Часть выхода, ушедшая на рассуждения.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u32>,
 }
 
 /// What a liveness check actually established about a server-side session.
@@ -370,6 +420,12 @@ pub trait LLMProvider: Send + Sync {
         false
     }
 
+    /// Отдавать ли модели её прошлые рассуждения в истории полем `reasoning_content`
+    /// (`[[providers]] keep_reasoning = true`). Шаблоны вроде Qwen4 ждут их между шагами.
+    fn keeps_reasoning(&self) -> bool {
+        false
+    }
+
     /// Приложит ли провайдер этот файл из [`ChatMessage::attachments`] сам, извлекая
     /// из него текст (DeepSeek: PDF, картинки, docx). Иначе модель получает путь.
     fn accepts_attachment(&self, _path: &std::path::Path) -> bool {
@@ -380,6 +436,25 @@ pub trait LLMProvider: Send + Sync {
     /// when it keeps history server-side. `None` means "no idea, count the
     /// local history instead".
     fn session_tokens(&self) -> Option<u32> {
+        None
+    }
+
+    /// Заголовки лимитов последнего ответа аккаунта (общие для всех форков).
+    /// `None`: протокол их не отдаёт или ответа ещё не было.
+    fn rate_limits(&self) -> Option<failure::RateLimitHeaders> {
+        None
+    }
+
+    /// Где беседа остановилась в шлюзе (маршрут, аккаунт, модель). Без шлюза — `None`.
+    fn route_state(&self) -> Option<crate::gateway::state::RouteState> {
+        None
+    }
+
+    /// Подсказать шлюзу, где беседа была до перезапуска: чужую историю он развернёт в текст.
+    fn seed_route_state(&self, _state: crate::gateway::state::RouteState) {}
+
+    /// Аккаунт и модель текущей попытки (заголовки `/serve`). Без шлюза — `None`.
+    fn served_by(&self) -> Option<crate::gateway::handle::ServedBy> {
         None
     }
 

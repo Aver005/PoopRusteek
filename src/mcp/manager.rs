@@ -288,18 +288,15 @@ impl MCPManager {
         self.cache_ttl = ttl;
     }
 
-    /// Закрыть транспорты всех серверов (у stdio — убить процесс).
-    async fn close_all_clients(&self) {
-        for (name, entry) in &self.servers {
-            if let Err(e) = entry.client.close().await {
-                tracing::debug!("MCP '{name}' close failed (best-effort): {e}");
-            }
-        }
-    }
-
-    /// Погасить все серверы — на выходе из приложения и в конце `exec`.
-    pub async fn shutdown_all(&mut self) {
-        self.close_all_clients().await;
+    /// Забрать клиентов всех серверов для закрытия: на выходе и в конце `exec`.
+    /// Закрывает их уже без замка — `close_clients`.
+    pub fn take_clients(&mut self) -> Vec<(String, Arc<MCPClient>)> {
+        self.cache.clear();
+        self.tool_name_map.clear();
+        self.servers
+            .drain()
+            .map(|(name, entry)| (name, entry.client))
+            .collect()
     }
 
     /// Clone a read-only snapshot of `name`'s cache entry, if any and not
@@ -544,9 +541,46 @@ impl MCPManager {
                 }
             }
         }
+        write_config_ordered(own_servers, foreign_overrides);
+    }
+}
+
+/// Номер последнего снимка конфига; запись устаревшего снимка пропускается.
+static CONFIG_SAVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Одна запись за раз: порядок сохранений держит номер снимка.
+static CONFIG_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Записать снимок вне замка менеджера: снимки полные, поэтому старый,
+/// не дождавшийся очереди, отбрасывается. Без рантайма — пишет сразу.
+fn write_config_ordered(
+    own_servers: HashMap<String, (MCPServerConfig, bool)>,
+    foreign_overrides: HashMap<String, bool>,
+) {
+    use std::sync::atomic::Ordering;
+    let generation = CONFIG_SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let write = move || {
+        let _turn = CONFIG_SAVE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if CONFIG_SAVE_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
         if let Err(e) = save_mcp_config(&own_servers, &foreign_overrides) {
             tracing::warn!("Failed to save MCP config: {e}");
         }
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn_blocking(write);
+        }
+        Err(_) => write(),
+    }
+}
+
+/// Закрыть клиентов, взятых `take_clients`, по очереди; вызывать без замка.
+pub async fn close_clients(clients: Vec<(String, Arc<MCPClient>)>) {
+    for (name, client) in &clients {
+        close_quietly(client, name).await;
     }
 }
 
@@ -1059,5 +1093,26 @@ mod tests {
         assert!(!manager.has_server("srv"));
         assert!(manager.tool_name_map.is_empty());
         assert!(manager.take_server("srv").is_err());
+    }
+
+    #[test]
+    fn take_clients_empties_the_manager() {
+        let mut manager = MCPManager::new();
+        let (client, _) = offline_client();
+        manager.servers.insert(
+            "srv".to_string(),
+            MCPServerEntry::pending(Arc::clone(&client), config(), ServerSource::Own),
+        );
+        manager
+            .tool_name_map
+            .insert("mcp__srv__t".into(), ("srv".into(), "t".into()));
+
+        let taken = manager.take_clients();
+
+        assert_eq!(taken.len(), 1);
+        assert!(Arc::ptr_eq(&taken[0].1, &client));
+        assert!(!manager.has_server("srv"));
+        assert!(manager.tool_name_map.is_empty());
+        assert!(manager.take_clients().is_empty());
     }
 }

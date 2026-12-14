@@ -25,6 +25,8 @@ tools_used = ["edit", "write"]
 # A `write` that silently fell back to a shell heredoc would still leave the
 # file behind, so forbid the shells outright.
 tools_forbidden = ["bash", "powershell"]
+# Ошибка инструмента при `tools_used` не заметна: считается вызов, а не итог.
+max_tool_errors = 0
 files_exist = ["notes/summary.md"]
 min_pass_rate = 1.0
 

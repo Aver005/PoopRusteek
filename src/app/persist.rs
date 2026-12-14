@@ -24,12 +24,17 @@ pub(crate) enum PersistJob {
         messages: Vec<ChatMessage>,
         config: Box<crate::config::Config>,
         workspace_path: String,
-        meta: crate::session::SessionMeta,
+        meta: Box<crate::session::SessionMeta>,
     },
     /// Replace `history.json` with this already-transformed list — the
     /// in-memory recall list is the source of truth (see
     /// `session::push_history_entry`), the file just mirrors it.
     WriteHistory(Vec<String>),
+    /// Очередь сообщений сессии целиком; пустая удаляет файл.
+    WriteQueued {
+        session_id: String,
+        queued: Vec<crate::app::conversation::QueuedMessage>,
+    },
     /// Ack once every previously queued job has completed.
     Flush(oneshot::Sender<()>),
 }
@@ -112,6 +117,9 @@ fn run_job(job: PersistJob, semantic: Arc<SemanticService>) {
             }
         }
         PersistJob::WriteHistory(entries) => crate::session::write_history(&entries),
+        PersistJob::WriteQueued { session_id, queued } => {
+            crate::session::write_queued(&session_id, &queued);
+        }
         PersistJob::Flush(_) => unreachable!("Flush is handled by the worker loop"),
     }
 }

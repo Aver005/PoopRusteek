@@ -38,6 +38,10 @@ pub fn conversation_tokens(system_prompt: &str, messages: &[ChatMessage]) -> u32
         if let Some(name) = &message.name {
             total = total.saturating_add(budget_tokens(name));
         }
+        // Рассуждения, которые провайдер просит обратно, едут на провод рядом с текстом.
+        if let Some(reasoning) = &message.reasoning {
+            total = total.saturating_add(budget_tokens(reasoning));
+        }
         // Аргументы родного вызова уезжают на провод целиком, а в `content`
         // их нет: шаг, записывающий файл, стоил бы по этой мерке четыре
         // токена, и ладдер не сработал бы никогда.

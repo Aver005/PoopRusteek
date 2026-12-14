@@ -13,6 +13,7 @@ pub mod compact;
 pub mod modes;
 pub mod prune;
 pub mod spec;
+pub mod steps;
 pub mod summary;
 
 /// How full the window must be before rung 1 starts clearing tool bodies.
@@ -22,6 +23,10 @@ pub const PRUNE_TRIGGER_PERCENT: u8 = 70;
 /// How full the window must be before rung 2 resets a server-side session.
 /// Above rung 1's trigger: clearing bodies is free, a re-seeded session is not.
 pub const SESSION_RESET_PERCENT: u8 = 90;
+
+/// Когда старые шаги длинного хода сворачиваются в сводку: чистка тел
+/// инструментов (ступень 1) уже не помогла.
+pub const STEP_SUMMARY_PERCENT: u8 = 85;
 mod tool_output;
 
 pub use budget::{

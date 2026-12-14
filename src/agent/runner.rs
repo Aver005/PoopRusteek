@@ -1,4 +1,5 @@
 use crate::agent::continuation::{MAX_CONTINUATIONS, continue_cut_off};
+use crate::agent::repeat_guard::{RepeatGuard, stuck_message};
 use crate::agent::retry::{MAX_EMPTY_RESPONSE_RETRIES, MAX_MALFORMED_TOOL_RETRIES, RetryBudget};
 use crate::agent::stream::{StreamEnd, StreamOutcome, StreamVerdict, collect_stream};
 use crate::agent::tool_parser::{
@@ -44,6 +45,7 @@ pub async fn run_agent_loop(
     let mut collected_tool_calls = Vec::new();
     let mut retries = RetryBudget::default();
     let mut compaction = CompactionState::default();
+    let mut repeats = RepeatGuard::default();
     let catalog = ToolCatalog::snapshot(&tools, &mcp).await;
     let native_tools = native_tool_definitions(&provider, &tools, &mcp).await;
 
@@ -55,6 +57,8 @@ pub async fn run_agent_loop(
         context: &context,
         system_prompt: &system_prompt,
         event_tx: &event_tx,
+        model: &model,
+        turn_from: messages.len(),
     };
 
     let ctx = ToolExecContext {
@@ -92,7 +96,14 @@ pub async fn run_agent_loop(
         );
         ctx.emit(AgentEvent::ContextUsage(used));
 
+        let sent = messages.len();
         let outcome = stream_step(conversation, &provider, request, &event_tx).await;
+        if let Some(usage) = &outcome.usage {
+            compaction.measured = Some(Measured {
+                tokens: usage.prompt_tokens.saturating_add(usage.completion_tokens),
+                sent,
+            });
+        }
         let notes = classify_stream(&outcome, &trace);
         let mut truncated = notes.truncated;
         let mut provider_error = notes.provider_error;
@@ -229,6 +240,9 @@ pub async fn run_agent_loop(
 
         let mut assistant = ChatMessage::assistant(&visible_text);
         assistant.tool_calls = native_calls.clone();
+        if provider.keeps_reasoning() {
+            assistant.reasoning = crate::provider::openai_compat::split_reasoning(&raw).0;
+        }
         messages.push(assistant);
         // Закрываем сообщение всегда: событие и прикрепляет вызовы к копии
         // приложения, и решает, пустышка ли это. Раньше здесь был сброс,
@@ -244,8 +258,16 @@ pub async fn run_agent_loop(
             &trace,
             &mut messages,
             &mut collected_tool_calls,
+            &mut repeats,
         )
         .await;
+        if repeats.stuck() {
+            ctx.emit(AgentEvent::Failed(turn_failure(
+                &stuck_message(),
+                &collected_tool_calls,
+            )));
+            return;
+        }
         retries.reset();
         if !parse_errors.is_empty() {
             trace.malformed_beside_calls(handled.len(), &parse_errors);
@@ -296,18 +318,30 @@ fn turn_failure(reason: &str, done: &[ToolCallInfo]) -> String {
 /// вызовов, и после роста истории её больше никто не проверит.
 async fn apply_ladder(
     ctx: &CompactionCtx<'_>,
-    messages: &mut [ChatMessage],
+    messages: &mut Vec<ChatMessage>,
     compaction: &mut CompactionState,
 ) -> u32 {
     // Мерим здесь: только это место видит, что реально уходит на провод.
-    let mut used = context_used(ctx.provider, ctx.system_prompt, messages);
+    let mut used = context_used(
+        ctx.provider,
+        ctx.system_prompt,
+        messages,
+        compaction.measured,
+    );
+    // Переписанная история сервером ещё не мерена: снова оценка.
     if prune_tool_output(ctx, used, messages, compaction).await {
-        used = context_used(ctx.provider, ctx.system_prompt, messages);
+        compaction.measured = None;
+        used = context_used(ctx.provider, ctx.system_prompt, messages, None);
     }
     // Ступень 2 на том же чекпойнте и с порогом выше: ступень 1 бесплатна,
     // поэтому право первого отказа у неё.
     if reset_server_session(ctx, used, messages, compaction).await {
-        used = context_used(ctx.provider, ctx.system_prompt, messages);
+        compaction.measured = None;
+        used = context_used(ctx.provider, ctx.system_prompt, messages, None);
+    }
+    if summarize_old_steps(ctx, used, messages, compaction).await {
+        compaction.measured = None;
+        used = context_used(ctx.provider, ctx.system_prompt, messages, None);
     }
     used
 }
@@ -508,7 +542,10 @@ fn finish_or_retry(
 
 /// How full the window is, from the one source that knows. A provider holding
 /// the history itself counts what it was actually sent since its session
-/// began; everyone else is measured by the local history we re-send each step.
+/// began — its `usage` tally is the real number; everyone else by the usage the
+/// server reported for the last call plus an estimate of what was appended since,
+/// or by the local history when no usage came back. `session_tokens` of a
+/// provider that keeps no session is not that size.
 ///
 /// The single caller feeds all three consumers — `AgentEvent::ContextUsage`,
 /// rung 1 and rung 2 — from the same value, so the status bar can never
@@ -517,22 +554,47 @@ fn context_used(
     provider: &Arc<dyn LLMProvider>,
     system_prompt: &str,
     messages: &[ChatMessage],
+    measured: Option<Measured>,
 ) -> u32 {
-    provider
-        .session_tokens()
-        .unwrap_or_else(|| crate::context::conversation_tokens(system_prompt, messages))
+    if provider.keeps_server_side_history()
+        && let Some(reported) = provider.session_tokens()
+    {
+        return reported;
+    }
+    // Ответ сервера покрывает запрос и свой ответ; дальше — оценка дописанного.
+    if let Some(Measured { tokens, sent }) = measured
+        && sent < messages.len()
+    {
+        let added = &messages[sent + 1..];
+        let estimate = crate::context::conversation_tokens("", added)
+            .saturating_sub(crate::context::conversation_tokens("", &[]));
+        return tokens.saturating_add(estimate);
+    }
+    crate::context::conversation_tokens(system_prompt, messages)
+}
+
+/// Расход, сообщённый сервером: `tokens` — вход и выход вызова, отправленного
+/// с `sent` сообщениями истории; ответ ляжет сообщением с индексом `sent`.
+#[derive(Clone, Copy)]
+struct Measured {
+    tokens: u32,
+    sent: usize,
 }
 
 /// What the ladder already did this turn. Each skip is logged once per turn,
 /// not once per step, and rung 2 resets the session at most once.
 #[derive(Default)]
 struct CompactionState {
+    /// Последний расход от сервера; `None` — сервер молчит или история переписана.
+    measured: Option<Measured>,
     prune_skip_logged: bool,
     session_reset_done: bool,
     /// A re-seed judged pointless once stays judged: retrying it every step
     /// would repeat the whole estimate and the log line with it.
     reset_refused: bool,
     reset_skip_logged: bool,
+    /// Свёртка шагов не удалась: в этом ходу её больше не пробуем.
+    steps_refused: bool,
 }
 
 /// What every rung of the ladder needs and no rung changes. Built once per
@@ -543,6 +605,84 @@ struct CompactionCtx<'a> {
     context: &'a crate::context::ContextSpec,
     system_prompt: &'a str,
     event_tx: &'a mpsc::UnboundedSender<AppEvent>,
+    model: &'a str,
+    /// Первое сообщение шагов этого хода: всё до него свёртка не трогает.
+    turn_from: usize,
+}
+
+/// Ступень 3 внутри хода: старые шаги длинного хода сворачиваются в сводку,
+/// когда чистка тел не помогла. Провайдер с историей на сервере — дело ступени 2.
+async fn summarize_old_steps(
+    ctx: &CompactionCtx<'_>,
+    used: u32,
+    messages: &mut Vec<ChatMessage>,
+    state: &mut CompactionState,
+) -> bool {
+    if !ctx.context.auto_compact || state.steps_refused || ctx.provider.keeps_server_side_history()
+    {
+        return false;
+    }
+    let Some(snapshot) = ctx.context.budget().snapshot(used) else {
+        return false; // Unknown window: the ladder stays off (invariant 12).
+    };
+    if snapshot.percent_used() < crate::context::STEP_SUMMARY_PERCENT {
+        return false;
+    }
+    let conversation = ctx.conversation;
+    let skip = |state: &mut CompactionState, reason: &str| {
+        state.steps_refused = true;
+        debug_log::log(
+            "context.step_summary.skipped",
+            format!("conversation={conversation} reason={reason}"),
+        );
+        false
+    };
+    // Сводку читает та же модель: кусок больше половины окна она не осилит.
+    let Some((span, range)) = crate::context::steps::plan(
+        messages,
+        ctx.turn_from,
+        protect_tokens(ctx, &snapshot),
+        snapshot.usable / 2,
+    ) else {
+        return skip(state, "no_old_steps");
+    };
+    let before = crate::context::conversation_tokens("", &messages[range.clone()]);
+    if before < crate::context::prune::min_worthwhile_gain(snapshot.usable) {
+        return skip(state, "small_gain");
+    }
+    let summarizer = ctx.provider.fork();
+    let summary =
+        match crate::context::steps::summarize(&summarizer, &messages[range.clone()], ctx.model)
+            .await
+        {
+            Ok(summary) => summary,
+            Err(error) => {
+                tracing::warn!("step summary failed: {error}");
+                return skip(state, "summariser_failed");
+            }
+        };
+    let after = crate::context::conversation_tokens("", std::slice::from_ref(&summary));
+    if after >= before {
+        return skip(state, "not_smaller");
+    }
+    crate::context::steps::replace_range(messages, range, summary.clone());
+    debug_log::log(
+        "context.step_summary",
+        format!(
+            "conversation={conversation} before_tokens={before} after_tokens={after} percent_used={}",
+            snapshot.percent_used()
+        ),
+    );
+    let _ = ctx.event_tx.send(AppEvent::Agent {
+        conversation,
+        event: AgentEvent::StepsSummarized {
+            span,
+            summary,
+            before_tokens: before,
+            after_tokens: after,
+        },
+    });
+    true
 }
 
 /// Rung 1 of the compaction ladder: once the window is filling up, clear the
@@ -582,6 +722,24 @@ async fn prune_tool_output(
         return false; // Unknown window: the ladder stays off (invariant 12).
     };
     if snapshot.percent_used() < crate::context::PRUNE_TRIGGER_PERCENT {
+        return false;
+    }
+    // Правка истории сбивает кэш промпта у сервера: ради крох её не делаем, иначе
+    // при почти полном окне чистка шла на каждом шаге и каждый раз всё перечитывалось.
+    let victims = crate::context::prune::plan_prune(
+        messages,
+        protect_tokens(ctx, &snapshot),
+        &ctx.context.spill_dir,
+    );
+    let freed = crate::context::prune::freed_tokens(messages, &victims);
+    if freed < crate::context::prune::min_worthwhile_gain(snapshot.usable) {
+        debug_log::log(
+            "context.prune.skipped",
+            format!(
+                "conversation={} reason=small_gain freed_tokens={freed}",
+                ctx.conversation
+            ),
+        );
         return false;
     }
     clear_tool_bodies(ctx, &snapshot, messages).await
@@ -1256,6 +1414,95 @@ mod tests {
         events
     }
 
+    /// Длинный ход, где тела инструментов малы, а рассуждения велики: чистка тел
+    /// не помогает, и старые шаги сворачиваются в сводку прямо посреди хода.
+    #[tokio::test]
+    async fn a_long_turn_folds_its_old_steps_into_a_summary() {
+        const FORM: &str = "## Objective
+- read the files
+## Important Details
+(none)
+## Work State
+### Completed
+- read f0..f4
+### Active
+(none)
+### Blocked
+(none)
+## Next Move
+1. read the rest
+## Relevant Files
+- f0.txt: read";
+        let dir = std::env::temp_dir().join(format!("pooprusteek-fold-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prose = "thinking ".repeat(330);
+        let mut replies: Vec<String> = (0..12)
+            .map(|n| {
+                let path = dir.join(format!("f{n}.txt"));
+                std::fs::write(&path, format!("file number {n}")).unwrap();
+                let path = path.to_string_lossy().replace('\\', "/");
+                format!(
+                    "{prose}
+<tool_use><name>read_file</name><arguments>{{\"path\": \"{path}\"}}</arguments></tool_use>"
+                )
+            })
+            .collect();
+        replies.push("All files read.".to_string());
+        let provider =
+            Arc::new(FakeProvider::with_responses(replies).forks_with(vec![FORM.to_string()]));
+        let context = crate::context::ContextSpec {
+            auto_compact: true,
+            context_window: 12_000,
+            reserved_tokens: 1_000,
+            preserve_recent_tokens: 1_500,
+            spill_dir: dir.join("spill"),
+            ..Default::default()
+        };
+        let events = run_approving(TurnSpec {
+            conversation: ConversationId::next(),
+            provider: Arc::clone(&provider) as Arc<dyn LLMProvider>,
+            messages: vec![ChatMessage::user("read every file")],
+            system_prompt: "system".to_string(),
+            model: "fake".to_string(),
+            temperature: 0.0,
+            max_tokens: 1_000,
+            max_steps: 16,
+            max_tools_per_step: 4,
+            unattended: false,
+            tool_output_limit: 0,
+            context,
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let folds: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AppEvent::Agent {
+                    event: AgentEvent::StepsSummarized { span, .. },
+                    ..
+                } => Some(span.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!folds.is_empty(), "the old steps were folded");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AppEvent::Agent { event: AgentEvent::Done(result), .. } if result.text == "All files read."
+        )));
+        // Последний запрос: задача на месте, сводка вместо первых шагов.
+        let last = (0..)
+            .map_while(|n| provider.request(n))
+            .last()
+            .expect("requests were made");
+        assert!(last.iter().any(|m| m.content == "read every file"));
+        assert!(last.iter().any(|m| {
+            m.content
+                .starts_with(crate::context::compact::SUMMARY_PREFIX)
+        }));
+        assert!(!last.iter().any(|m| m.content.contains("file number 0")));
+    }
+
     /// Run one turn and collect its terminal events.
     async fn drive_turn(
         provider: Arc<dyn LLMProvider>,
@@ -1325,6 +1572,26 @@ mod tests {
         assert!(idle.contains("Nothing was run"), "{idle}");
     }
 
+    /// Окно — расход, сообщённый сервером, плюс оценка того, что дописано после
+    /// ответа; без расхода — оценка всей истории.
+    #[test]
+    fn the_window_counts_from_the_reported_usage_plus_what_came_after() {
+        let provider: Arc<dyn LLMProvider> =
+            Arc::new(crate::provider::fake::FakeProvider::with_response("x"));
+        let mut messages = vec![ChatMessage::user(&"q".repeat(4000))];
+        let measured = Some(Measured {
+            tokens: 50_000,
+            sent: messages.len(),
+        });
+        messages.push(ChatMessage::assistant("call"));
+        assert_eq!(context_used(&provider, "", &messages, measured), 50_000);
+        messages.push(ChatMessage::user(&"r".repeat(400)));
+        let grown = context_used(&provider, "", &messages, measured);
+        assert!(grown > 50_000 && grown < 50_400, "{grown}");
+        let estimated = context_used(&provider, "", &messages, None);
+        assert!(estimated < 5_000, "{estimated}");
+    }
+
     /// Тайм-аут простоя — жалоба, которую ещё можно пережить, а не мгновенный
     /// конец хода: целый вызов, пришедший до тишины, исполняется.
     #[test]
@@ -1335,6 +1602,8 @@ mod tests {
             tool_calls: Vec::new(),
             stop_reason: None,
             end: crate::agent::stream::StreamEnd::IdleTimeout,
+            failure: None,
+            usage: None,
         };
         let trace = StepTrace::new(ConversationId::next(), 1, 1);
         let notes = classify_stream(&outcome, &trace);
@@ -1610,7 +1879,7 @@ mod tests {
                     ..
                 } => ended_with.push(tool_calls),
                 AppEvent::Agent {
-                    event: AgentEvent::ToolStarted { name },
+                    event: AgentEvent::ToolStarted { name, .. },
                     ..
                 } => ran_tools.push(name),
                 _ => {}
@@ -2763,6 +3032,22 @@ mod tests {
             reset_event,
             Some(11_500),
             "what was reset is what the provider reported holding"
+        );
+    }
+
+    /// Табло без серверной истории — не размер того, что уходит на провод:
+    /// такой провайдер меряется по локальной истории, как раньше.
+    #[tokio::test]
+    async fn a_tally_counts_only_for_a_provider_that_keeps_the_history() {
+        let fake = Arc::new(FakeProvider::with_response("Done.").with_session_tokens(1_000));
+
+        let (_, mut event_rx) =
+            turn_with_session_tokens(&fake, vec![ChatMessage::user("go")]).await;
+
+        let used = reported_usage(&mut event_rx).expect("usage is reported");
+        assert!(
+            used < 1_000,
+            "the wire size is the local history, not a tally of no session: {used}"
         );
     }
 

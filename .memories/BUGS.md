@@ -1,22 +1,69 @@
 # BUGS
 > Known defects, sorted by impact. Update on discovery/fix.
+
+## OPEN 2026-12-09 — длинный ход на локальной модели
+
+- `[FIXED 2026-12-14]` **один длинный автономный ход не сжимался.** Старые шаги
+  хода от 85% окна сворачиваются в сводку (`context::steps`,
+  `runner::summarize_old_steps`). Журнал: `JOURNAL/2026-12-14-gateway-bugs.md`.
+- `[BUG]` LOW — **сторож повторов не ловит сдвиг диапазона строк на одну**
+  (`$c[123..236]`, `122..`): ответы разные. `→ src/agent/repeat_guard.rs`
+- `[FIXED]` **цикл не замечал повтор одного вызова** — `agent::repeat_guard`.
+- `[FIXED]` **ступень 1 чистила крохи на каждом шаге и сбивала кэш промпта** —
+  `context::prune::min_worthwhile_gain`. Журнал: `JOURNAL/2026-12-09-local-model.md`.
+
+## OPEN 2026-11-07 — остаток релиза шлюза
+
+Пункты, которые остались после слияния дорожек и итоговых ревью
+(`JOURNAL/2026-11-06-gw-*.md`, `.dev/research/review-*.md`,
+`.dev/research/final-review-*.md`). Ни один не является регрессией текущей
+ветки; все подтверждены чтением кода или прогоном.
+
+Закрыто 2026-12-14 (`JOURNAL/2026-12-14-gateway-bugs.md`): автодополнение на
+шапке, поколение `/resume`, чтение сессии и `@файлов` на цикле событий, очередь
+только в памяти, повторный импорт ключа из старого конфига, метка без списка
+сессий, диалект Anthropic в `/serve`, настоящий расход в окне. Межпроцессный
+замок переноса уже был (`startup::choose_data_dir_within`, перепроверка метки
+под `FileLock`).
+
+- `[?]` LOW — **главная показывает сессии всех папок, `/resume` — текущей:**
+  решить, нужна ли главной та же выборка. `→ src/app/landing.rs`
+- `[?]` LOW — **`update::swap` однажды упал** у автора дорожки SECRETS; не
+  воспроизводится, причина не выяснена. `→ src/update/swap.rs`
+- `[?]` LOW — **живой conhost с бедными цветами не проверялся.** ASCII-набор
+  проверен тестом «нет небезопасных символов», но не глазами в настоящей
+  консоли; цвета на нём могут выглядеть иначе. `→ src/tui/glyphs.rs`,
+  `src/tui/theme.rs`
+- `[?]` MEDIUM — **нет настоящих образцов исчерпания лимита CLI.** У Claude
+  ловится только структурно (`rate_limit_event` со статусом `rejected`) или по
+  HTTP-статусу; у OpenCode — как неопознанный `Server` с коротким cooldown.
+  Нужны записанные потоки при исчерпанном 5-часовом/недельном окне и при
+  лимите OpenCode Go, по строке в `CLAUDE_SAMPLES`/`OPENCODE_SAMPLES` и тест
+  рядом. `→ src/gateway/cli/classify.rs`
+- `[?]` LOW — **код `cfg(unix)` проверен только тестами CI.** Linux и macOS зелёные на
+  `013aa93`, но `ProcessTree` и `Scratch` не гонялись с настоящими CLI вне Windows, а
+  релизная сборка всех целей в PR не идёт. `→ src/gateway/cli/process.rs`,
+  `src/gateway/cli/launch.rs`, `src/secrets/*`
+
+Проверено на этой ветке 2026-11-07: `reads-project-instructions` и
+`rung-one-clears-tool-output` проходят 3/3 после исправления ожиданий
+(герметичная область загрузки; гонка фонового `harness.context.window`).
+
 > Last updated: 2026-08-26 (**five-agent review of the day's context-compaction work**, **42** findings filed below under the prefix `compaction-review-2026-08-26 #N`. Now: **17 closed the same day** (the five data-loss fixes, then **#1, #2, #3, #16, #17**, then the evening batch **#4, #5, #6, #7, #8, #11, #26** — see the RESOLVED entries), **24 open** (#9, #10, #12-#15, #18-#25, #27-#36, spread HIGH 2 / MEDIUM 15 / LOW 7) and **1 accepted** (#37, `chars / 3`, owner decision). **#25 is two thirds closed** and stays open with its scope narrowed to the one third that remains (a verbatim `<template>` echo still validates). The evening batch closed the measurement-and-summary group: the context window is re-polled on every provider/model switch and goes to *unknown* — ladder off — the moment one starts, an old `[agent] auto_compact = false` is migrated instead of silently reversed, the prior summary reaches the summariser once instead of twice, mode 2 folds its chunk summaries into one form mechanically and gives each chunk its own upstream session, the harness driver applies `ToolOutputCleared` the way the TUI does, and mode 1 no longer drops what sits ahead of the first user message. Before, same day: the harness group is closed: the ladder is now reachable from a scenario (`[context]` table + provider-window discovery in the driver), a scenario can assert a rung actually fired (`[[expect.trace]]`), a run that produced nothing to judge is a failure, and the reserve no longer switches the ladder off on windows ≤ 20k. First scenario that exercises rung 1 end to end: `sandbox/scenarios/mock/rung-one-clears-tool-output.toml` (2/2; fails with exit 4 and `0 'context.prune' record(s)` once the window is taken away). `.docs/context-compaction.md` corrected in the same pass and given a «Известные расхождения» section. Before, same day: **context compaction steps 5-6**: rung 3 + `/compact` shipped, closing findings **#3** and **#4**. Tally re-counted against the entries below, because the two header lines had drifted apart: of the review's 20 findings, **9 are closed** (1, 2, 3, 4, 5, 11, 12, 15, 16), **1 refuted** (17), **10 open** (6, 7, 8, 9, 10, 13, 14, 18, 19, 20). Two new HIGH entries opened by the same work, both found by reading rather than by running: `/compact` is a no-op on DeepSeek and pollutes its server-side branch, and a stale doc comment in `src/context/summary.rs`. Before, same day: full-codebase review `.docs/review-2026-08-26-rust.md`, 20 findings — same-day fix batch closed 6 (1,2,5,11,12,16), see RESOLVED and `JOURNAL/2026-08-26.md`; the other 14 added below by severity, source of record is the review doc. Before, same day: the harness's first finding — UTF-16 tool output decoded as UTF-8 — found and fixed; see RESOLVED and `reference/HARNESS.md` §10. Before: 2026-07-15 quality audit +8 entries, same-day defect batch fixed 7 — see RESOLVED; full audit: `reference/AUDIT-2026-07-15-QUALITY.md`)
 > Full audit digests: `reference/AUDIT-2026-07-02.md` (defects), `reference/AUDIT-2026-07-15-QUALITY.md` (quality/structure), `.docs/review-2026-08-26-rust.md` (2026-08-26 full-codebase review, 20 numbered findings — 9 closed, 1 refuted, 10 open as of the evening of 2026-08-26; referenced by number below)
 
 ## OPEN 2026-10-19 — после аудита «проект как суб-агент»
 
-- `[DEBT]` MEDIUM — `server::openai::drive_sse_bridge` повторяет
+- `[DEBT]` MEDIUM — `server::openai::drive_sse_bridge` (и `anthropic::text_bridge`) повторяет
   `agent::stream::collect` (сторож простоя, конец, грейс, потолок). Нужен один
   общий насос потока. `→ src/server/openai.rs, src/agent/stream.rs`
-- `[BUG]` MEDIUM — `/serve` с `tools`: лимит провайдера приходит как 502, не
-  429 — `StreamVerdict::Failed(String)` теряет тип ошибки.
-  `→ src/agent/stream.rs StreamVerdict`
+- `[FIXED]` `/serve` с `tools`: лимит провайдера приходил как 502 — класс
+  отказа несёт `StreamOutcome.failure`, `UpstreamError::from_verdict` даёт 429.
 - `[BUG]` LOW — поток из одних keep-alive байтов без событий не ловит ни
   `read_timeout`, ни сторож (`complete()` сторожа нет вовсе: аудит 5.18).
-- `[BUG]` LOW — `MCPManager::shutdown_all` закрывает клиентов под замком
-  менеджера (вызывается на выходе и в харнессе). `→ src/mcp/manager.rs`
-- `[BUG]` LOW — `persist_config` пишет файл под замком MCP (ради порядка
-  сохранений). Пограничный случай инварианта 2.
+- `[FIXED 2026-12-14]` `MCPManager::shutdown_all` закрывал клиентов под замком;
+  теперь `take_clients` под замком и `close_clients` без него. `persist_config`
+  пишет вне замка, порядок держит номер снимка (`write_config_ordered`).
 - `[?]` LOW — повтор 429 на запросах `Resend::Safe` безопасен, только если
   DeepSeek не принимает запрос до ответа 429; не проверено.
 - `[?]` — ревью тремя агентами для этапа 6 (GOAL, процессы по чатам, забор
@@ -24,10 +71,9 @@
 
 ## OPEN 2026-09-30 — вложения: что осталось
 
-- `[BUG]` MEDIUM — чтение файлов при отправке идёт на главном цикле
-  (`submit_input` → `attachments::user_message`, инвариант 1). Текст ≤ 1 МБ
-  читается целиком, двоичные — 8 КБ. Лечение — собрать сообщение в
-  `spawn_blocking` и вернуть `AppEvent`. `→ src/app/keys/chat.rs`
+- `[FIXED 2026-12-14]` чтение файлов при отправке шло на главном цикле:
+  сообщение собирается в `spawn_blocking` (`send_user_text` →
+  `AppEvent::TurnMessageReady`), беседа занята через `Conversation::preparing`.
 - `[?]` MEDIUM — склейка вставки на Windows (`app/paste_burst.rs`) не проверена
   в живом терминале: пороги (8 знаков, 25 мс, хвост 100 мс) выведены из
   исходников crossterm/Windows Terminal, не из замеров. Чек-лист — в журнале.
@@ -392,7 +438,8 @@ L0-L3 и дали пять пунктов. Три закрыты здесь, о�
 
 - **LOW — подсказки `/update` / `/logout` уходят клиентам HTTP-сервера и ACP**
   вместе с текстом отказа 40005/40003 (`client::with_hint` в `api_refusal`).
-- ⚠️ **MEDIUM — `task` запускает суб-агента без подтверждения, а суб-агент
+- ✅ **Закрыто в `fa6b95c`** (`auto_approve` удалён, суб-агент спрашивает
+  подтверждение у того же, кто у родителя). Было: **MEDIUM — `task` запускает суб-агента без подтверждения, а суб-агент
   исполняет shell/write/MCP без человека** (`tools_step.rs::spawn_task`,
   `sub_agent.rs`). Вызов в чужой разметке теперь требует подтверждения и для
   `task`, но обычный `<tool_use><name>task</name>…` — по-прежнему нет: одна
@@ -419,7 +466,8 @@ L0-L3 и дали пять пунктов. Три закрыты здесь, о�
 
 ## OPEN — харнесс и бюджеты промпта (2026-08-30)
 
-- ⚠️ **HIGH — сценарии мока зеленеют при падающих инструментах.** `tools_used`
+- ✅ **Закрыто 2026-12-14:** `max_tool_errors = 0` стоит во всех mock-сценариях,
+  кроме `fails-cleanly-on-429` (там ожидается провал). Было: **HIGH — сценарии мока зеленеют при падающих инструментах.** `tools_used`
   считается из `agent.tool.call.payload`, который пишется **до** исполнения,
   поэтому присутствие имени не значит успеха. Проверено экспериментом: с
   `todo`, убранным из реестра, `tracks-a-plan` проходил 3/3. Добавлено
@@ -428,12 +476,13 @@ L0-L3 и дали пять пунктов. Три закрыты здесь, о�
   проставили** — `recovers-from-malformed-call`, `edits-and-writes-files`,
   `rung-one-clears-tool-output` по-прежнему не заметят ошибку инструмента.
   `→  src/harness/scenario.rs::Expect`
-- ⚠️ **MEDIUM — `bash` не работает на этой машине, и харнесс это скрывал.**
+- ✅ **Закрыто в `b779889`** (инструмент берёт Git Bash, а не WSL из System32). Было: **MEDIUM — `bash` не работает на этой машине, и харнесс это скрывал.**
   WSL не монтирует диск, вызов возвращает ошибку, а `recovers-from-malformed-call`
   всё равно зелёный: `final_matches` берёт текст из сценарного ответа мока, а
   не из работы инструмента. Сценарий про план переведён на `read_file`;
   остальные, использующие шелл, проверяют меньше, чем кажется.
-- ⚠️ **MEDIUM — оба потолка промпта меряют не то, что уезжает в запрос.**
+- ✅ **Закрыто 2026-12-14:** `prompts::assembled_system_prompt_stays_within_byte_budget`
+  меряет собранный промпт (18 871 байт, потолок 21 000). Было: **MEDIUM — оба потолка промпта меряют не то, что уезжает в запрос.**
   `builtin_tool_definitions_stay_within_byte_budget` не считает
   `tool_search`/`history_search` (~1.5 КБ, о чём сам же и пишет) и шаблон
   `tools.prompt.md`; `core_prompt_templates_stay_within_byte_budget` считает
@@ -444,7 +493,7 @@ L0-L3 и дали пять пунктов. Три закрыты здесь, о�
   Следующий инструмент среднего размера (три последних стоили 464+) в него не
   влезет, и путь наименьшего сопротивления — поднять константу, ровно то,
   против чего тест и заведён.
-- ⚠️ **LOW — `role-creator.prompt.md` описывает `role.save`, `user.confirm`,
+- ✅ **Закрыто 2026-12-14** (кроме `figma.prompt.md`: там вызовы моста на Figma). Было: **LOW — `role-creator.prompt.md` описывает `role.save`, `user.confirm`,
   `file.write`**, которых нет; `poet.prompt.md` и `review.prompt.md` показывают
   конверт `{"tool":…,"args":…}`, запрещённый общей секцией. `refactor.prompt.md` вычищен только от `todo.write` —
   два конверта `{"tool":…,"args":…}` для `powershell` в нём остались. Нужен общий проход по промптам.
@@ -557,7 +606,7 @@ L0-L3 и дали пять пунктов. Три закрыты здесь, о�
 - ⚠️ **LOW — временный файл `atomic_write` ложится рядом с целью.** Теперь он попадает и в чужие деревья исходников: `main.rs.6084-3.tmp` виден `cargo watch` и файловым вотчерам дев-серверов, а падение между `create` и `rename` оставляет его мусором. `→ src/util.rs::atomic_write`
 - ⚠️ **LOW — дифф `edit` — один диапазон, а не список хунков.** Общий префикс/суффикс: при `replace_all` по строкам 5 и 500 «изменённым» считается всё между ними. Смягчено тем, что массовая замена дифф вообще не печатает. `→ src/tools/edit.rs::render_diff`
 - ✅ **Закрыто 2026-08-29:** whitelist по имени инструмента заменён правилами с областью — см. RESOLVED «разрешения инструментов». Остаток (нет deny, нет срока, нет проектных правил) вынесен в открытые пункты там же.
-- ⚠️ **MEDIUM — фоновые агенты пишут файлы без подтверждения.** `auto_approve: true` в `multichat.rs`, а `sub_agent.rs` зовёт `dispatch_generic_tool` напрямую. Политика унаследована от `bash` и оставлена сознательно — запрет сломал бы легальный рефакторинг суб-агентом, — но радиус вырос. Зафиксировано в `reference/TOOLS.md` § SAFETY MODEL. `→ src/agent/tools_step.rs:330`
+- ✅ **Закрыто в `fa6b95c`.** Было: **MEDIUM — фоновые агенты пишут файлы без подтверждения.** `auto_approve: true` в `multichat.rs`, а `sub_agent.rs` зовёт `dispatch_generic_tool` напрямую. Политика унаследована от `bash` и оставлена сознательно — запрет сломал бы легальный рефакторинг суб-агентом, — но радиус вырос. Зафиксировано в `reference/TOOLS.md` § SAFETY MODEL. `→ src/agent/tools_step.rs:330`
 
 ## RESOLVED 2026-08-29
 

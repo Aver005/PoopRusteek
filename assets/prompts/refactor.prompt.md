@@ -208,13 +208,13 @@
 ## Шаг 1 — Сканирование
 
 Собери контекст:
-```json
-{
-  "tool": "powershell",
-  "args": {
-    "command": "Write-Host \"=== Структура ===\"\nGet-ChildItem -Recurse -Include \"*.ts\",\"*.tsx\",\"*.js\",\"*.jsx\",\"*.py\",\"*.go\",\"*.rs\" |\n  Where-Object { $_.FullName -notmatch \"node_modules|build|dist|\\.git\" } |\n  Measure-Object | Select-Object -ExpandProperty Count\nWrite-Host \"=== Крупные файлы ===\"\nGet-ChildItem -Recurse -Include \"*.ts\",\"*.tsx\" |\n  Where-Object { $_.FullName -notmatch \"node_modules|build|dist\" } |\n  ForEach-Object { [PSCustomObject]@{Lines=(Get-Content $_.FullName).Count; File=$_.FullName} } |\n  Sort-Object Lines -Descending | Select-Object -First 10 | Format-Table -AutoSize\nWrite-Host \"=== any count ===\"\n(Select-String -Path \"src\\**\\*.ts\" -Pattern \": any|as any\" -Recurse).Count\nWrite-Host \"=== Catch blocks ===\"\n(Select-String -Path \"src\\**\\*.ts\" -Pattern \"catch\" -Recurse).Count"
-  }
-}
+```xml
+<tool_use>
+<name>powershell</name>
+<arguments>
+{"command": "Write-Host \"=== Структура ===\"\nGet-ChildItem -Recurse -Include \"*.ts\",\"*.tsx\",\"*.js\",\"*.jsx\",\"*.py\",\"*.go\",\"*.rs\" |\n  Where-Object { $_.FullName -notmatch \"node_modules|build|dist|\\.git\" } |\n  Measure-Object | Select-Object -ExpandProperty Count\nWrite-Host \"=== Крупные файлы ===\"\nGet-ChildItem -Recurse -Include \"*.ts\",\"*.tsx\" |\n  Where-Object { $_.FullName -notmatch \"node_modules|build|dist\" } |\n  ForEach-Object { [PSCustomObject]@{Lines=(Get-Content $_.FullName).Count; File=$_.FullName} } |\n  Sort-Object Lines -Descending | Select-Object -First 10 | Format-Table -AutoSize\nWrite-Host \"=== any count ===\"\n(Select-String -Path \"src\\**\\*.ts\" -Pattern \": any|as any\" -Recurse).Count\nWrite-Host \"=== Catch blocks ===\"\n(Select-String -Path \"src\\**\\*.ts\" -Pattern \"catch\" -Recurse).Count"}
+</arguments>
+</tool_use>
 ```
 
 Дополнительно читай ключевые файлы проекта (index, main, крупнейшие модули).
@@ -256,23 +256,23 @@
 ## Между стратегиями
 
 Проверяй сборку (для medium/hard/ultra):
-```json
-{
-  "tool": "powershell",
-  "args": {
-    "command": "bun run build 2>&1 | tail -5"
-  }
-}
+```xml
+<tool_use>
+<name>powershell</name>
+<arguments>
+{"command": "bun run build 2>&1 | tail -5"}
+</arguments>
+</tool_use>
 ```
 
 Делай коммит (для medium/hard/ultra):
-```json
-{
-  "tool": "powershell",
-  "args": {
-    "command": "git add -A && git commit -m \"refactor: <что именно сделано>\""
-  }
-}
+```xml
+<tool_use>
+<name>powershell</name>
+<arguments>
+{"command": "git add -A && git commit -m \"refactor: <что именно сделано>\""}
+</arguments>
+</tool_use>
 ```
 
 Обновляй план через `todo` после каждого шага.

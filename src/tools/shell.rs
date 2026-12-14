@@ -136,7 +136,51 @@ fn powershell_args(command: &str) -> Vec<String> {
     ]
 }
 
+/// Что запускать вместо имени оболочки. На Windows `bash` по имени находит
+/// `System32\bash.exe` (WSL): система ищет там раньше PATH. Тогда берём bash от Git.
+fn resolve_program(name: &str) -> String {
+    #[cfg(windows)]
+    if name == "bash"
+        && let Some(path) = GIT_BASH.as_ref()
+    {
+        return path.to_string_lossy().into_owned();
+    }
+    name.to_string()
+}
+
+#[cfg(windows)]
+static GIT_BASH: std::sync::LazyLock<Option<std::path::PathBuf>> =
+    std::sync::LazyLock::new(|| git_bash_in(&std::env::var_os("PATH")?));
+
+/// Первый `bash.exe` в PATH вне системных папок (там лежит лаунчер WSL), иначе — рядом с `git.exe`.
+#[cfg(any(windows, test))]
+fn git_bash_in(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
+    let system = |dir: &std::path::Path| {
+        let dir = dir.to_string_lossy().to_lowercase();
+        dir.contains("system32") || dir.contains("windowsapps")
+    };
+    let beside_git = || {
+        let git = dirs
+            .iter()
+            .map(|dir| dir.join("git.exe"))
+            .find(|git| git.is_file())?;
+        let bash = git.parent()?.parent()?.join("bin").join("bash.exe");
+        bash.is_file().then_some(bash)
+    };
+    dirs.iter()
+        .filter(|dir| !system(dir))
+        .map(|dir| dir.join("bash.exe"))
+        .find(|bash| bash.is_file())
+        .or_else(beside_git)
+}
+
 impl Shell {
+    /// Исполняемый файл оболочки (см. [`resolve_program`]).
+    fn program(&self) -> String {
+        resolve_program(self.name)
+    }
+
     pub fn bash() -> Self {
         Self {
             name: "bash",
@@ -284,7 +328,7 @@ impl Tool for ShellTool {
         }
 
         if background {
-            let mut cmd = Command::new(self.shell.name);
+            let mut cmd = Command::new(self.shell.program());
             cmd.args(&argv);
             return run_background(
                 &self.shell,
@@ -348,13 +392,15 @@ async fn drain_readers(readers: &mut [Option<crate::util::AbortOnDrop<()>>]) -> 
 /// Передний план: запустить, дождаться в пределах таймаута, вернуть вывод.
 /// Ровный сосед `run_background` и `run_interactive`.
 async fn run_foreground(shell: &Shell, argv: Vec<String>, command: &str) -> ToolResult {
-    let mut cmd = Command::new(shell.name);
+    let mut cmd = Command::new(shell.program());
     cmd.args(&argv);
     // stdin не наследуется: в `--acp` это JSON-RPC вызывающего, в TUI —
     // клавиатура. Команда, ждущая ввода, получает EOF, а не чужие байты.
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
+    // Метка «запущено инструментом агента»: trust и secrets за ней отказывают.
+    cmd.env(crate::secrets::human::AGENT_CHILD_ENV, "1");
     // Without this, dropping `child` (e.g. this future being cancelled)
     // would leave the process running with no supervisor left to kill
     // it — the same leak class as the unbounded-hang bug this fix
@@ -629,7 +675,7 @@ async fn run_interactive(
         }),
     );
     let result = background::spawn_interactive(
-        shell.name,
+        &shell.program(),
         &argv,
         None,
         command_str.to_string(),
@@ -712,6 +758,52 @@ fn job_mode_label(persistent: bool, ttl_secs: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Папка с пустыми «исполняемыми» файлами для поиска bash.
+    fn fake_tree(name: &str, files: &[&str]) -> std::path::PathBuf {
+        let root = std::path::PathBuf::from("target")
+            .join("test-shell-path")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        root
+    }
+
+    /// Лаунчер WSL в System32 пропускается, берётся bash из Git.
+    #[test]
+    fn git_bash_wins_over_the_wsl_launcher() {
+        let root = fake_tree(
+            "wsl",
+            &["Windows/System32/bash.exe", "Git/usr/bin/bash.exe"],
+        );
+        let path = std::env::join_paths([
+            root.join("Windows").join("System32"),
+            root.join("Git").join("usr").join("bin"),
+        ])
+        .unwrap();
+        assert_eq!(
+            git_bash_in(&path),
+            Some(root.join("Git").join("usr").join("bin").join("bash.exe"))
+        );
+    }
+
+    /// В PATH только `git.exe` (Git\cmd): bash ищется в соседней `bin`.
+    #[test]
+    fn bash_is_found_beside_git_when_not_on_path() {
+        let root = fake_tree("git-cmd", &["Git/cmd/git.exe", "Git/bin/bash.exe"]);
+        let path = std::env::join_paths([root.join("Git").join("cmd")]).unwrap();
+        assert_eq!(
+            git_bash_in(&path),
+            Some(root.join("Git").join("bin").join("bash.exe"))
+        );
+        let empty = fake_tree("none", &["Windows/System32/bash.exe"]);
+        let path = std::env::join_paths([empty.join("Windows").join("System32")]).unwrap();
+        assert_eq!(git_bash_in(&path), None);
+    }
 
     fn exit_status(code: i32) -> std::process::ExitStatus {
         #[cfg(unix)]
@@ -893,5 +985,85 @@ mod tests {
     fn timeout_marker_text_includes_the_configured_seconds() {
         let marker = format!("[command timed out after {FOREGROUND_TIMEOUT_SECS}s and was killed]");
         assert_eq!(marker, "[command timed out after 300s and was killed]");
+    }
+
+    /// Оболочка и команда, печатающая значение метки агента (на Windows — PowerShell).
+    fn probe() -> (Shell, String) {
+        let name = crate::secrets::human::AGENT_CHILD_ENV;
+        if cfg!(windows) {
+            (
+                Shell::powershell(),
+                format!("Write-Output \"[$env:{name}]\""),
+            )
+        } else {
+            (Shell::bash(), format!("echo \"[${name}]\""))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_foreground_command_is_marked_as_an_agent_child() {
+        let (shell, command) = probe();
+        let argv = (shell.make_args)(&command);
+        let result = run_foreground(&shell, argv, &command).await;
+        assert!(result.content.contains("[1]"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn a_background_command_is_marked_as_an_agent_child() {
+        // Свой запуск без оболочки инструмента: без консоли (DETACHED_PROCESS) PowerShell молчит.
+        let name = crate::secrets::human::AGENT_CHILD_ENV;
+        let (program, flag, command) = if cfg!(windows) {
+            ("cmd", "/C", format!("echo [%{name}%]"))
+        } else {
+            ("sh", "-c", format!("echo \"[${name}]\""))
+        };
+        let mut cmd = Command::new(program);
+        cmd.args([flag, command.as_str()]);
+        let outcome =
+            background::spawn_background(cmd, command, program.to_string(), 5.0, false, None)
+                .await
+                .unwrap();
+        assert!(
+            outcome.initial_output.contains("[1]"),
+            "{}",
+            outcome.initial_output
+        );
+    }
+
+    // На Windows вывод ConPTY (служебные ESC-последовательности) путает определение UTF-16
+    // в `sanitize_terminal_output`, поэтому проверка живёт на Unix; строка с меткой общая.
+    #[cfg(unix)]
+    #[test]
+    fn a_pty_command_is_marked_as_an_agent_child() {
+        let name = crate::secrets::human::AGENT_CHILD_ENV;
+        let (program, flag, command) = if cfg!(windows) {
+            ("cmd", "/C", format!("echo [%{name}%]"))
+        } else {
+            ("sh", "-c", format!("echo \"[${name}]\""))
+        };
+        let argv = vec![flag.to_string(), command.clone()];
+        // Читатель PTY висит в блокирующем потоке: обычный рантайм теста ждал бы его вечно.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let outcome = runtime
+            .block_on(background::spawn_interactive(
+                program,
+                &argv,
+                None,
+                command,
+                program.to_string(),
+                5.0,
+                100,
+                30,
+                false,
+                None,
+            ))
+            .unwrap();
+        runtime.shutdown_background();
+        // Терминал у ребёнка настоящий, поэтому защищает именно метка, а не проверка TTY.
+        assert!(
+            outcome.initial_output.contains("[1]"),
+            "{}",
+            outcome.initial_output
+        );
     }
 }

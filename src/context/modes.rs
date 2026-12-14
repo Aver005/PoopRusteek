@@ -90,7 +90,10 @@ fn range_tokens(messages: &[ChatMessage], range: &Range<usize>) -> u32 {
     messages[range.clone()]
         .iter()
         .filter(|message| !message.ui_only)
-        .map(|message| budget_tokens(&message.content))
+        .map(|message| {
+            budget_tokens(&message.content)
+                .saturating_add(message.reasoning.as_deref().map_or(0, budget_tokens))
+        })
         .sum()
 }
 
