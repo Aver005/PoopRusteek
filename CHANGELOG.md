@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
 - **Диалект Anthropic в `/serve`:** `POST /v1/messages` (текст, `tool_use`,
