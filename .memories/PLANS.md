@@ -19,8 +19,8 @@
 | P2 | **A-03 — wait instead of switching** | `Decision::retry_at` is computed but unused; if the nearest reset is close, waiting may be cheaper than burning the fallback. Needs a user-visible wait and a cancel path. |
 | P2 | **A-04 — pin and failure analysis** | `/pin` shipped. Missing: the postmortem of a refusal and a cache-hit metric; reset credits are not modelled. |
 | P2 | **A-05 — route feed** | Same as the P1 “Route feed” row; listed separately because it came from the UI critique (`.docs/research-2026-11/07-ui-critique-round-2.md`). |
-| P2 | **A-06 — persist the queue** | Queue lives in `Conversation::queued` only. Needs a draft file or a `Session` field, with the same “never lose a typed message” rule as the current Esc/Ctrl+C return path. |
-| P2 | **Anthropic dialect in `/serve`** | `/v1/messages` is 501. See `BUGS.md` and the plan in `JOURNAL/2026-11-06-gw-serve.md`. |
+| P2 | ~~**A-06 — persist the queue**~~ `[DONE 2026-12-14]` | `queued/<session>.json`, restored into the input when the session opens (`App::persist_queues`). |
+| P2 | ~~**Anthropic dialect in `/serve`**~~ `[DONE 2026-12-14]` | `src/server/anthropic.rs`; see `reference/GATEWAY.md`. |
 
 
 ## RECENTLY SHIPPED (`[DONE]` — was on this roadmap)
