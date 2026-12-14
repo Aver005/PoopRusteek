@@ -535,7 +535,8 @@ async fn shut_down(harness: &Harness, options: &ExecOptions) {
     if options.mcp {
         let mcp = Arc::clone(&harness.mcp);
         let _ = tokio::time::timeout(grace, async move {
-            mcp.lock().await.shutdown_all().await;
+            let clients = mcp.lock().await.take_clients();
+            crate::mcp::manager::close_clients(clients).await;
         })
         .await;
     }

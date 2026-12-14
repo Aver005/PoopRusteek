@@ -808,7 +808,8 @@ impl App {
         // still die with the process on Windows (the kill-on-close Job
         // Object) and via `kill_on_drop` wherever the transport is dropped.
         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            self.mcp.lock().await.shutdown_all().await;
+            let clients = self.mcp.lock().await.take_clients();
+            crate::mcp::manager::close_clients(clients).await;
         })
         .await;
         result
