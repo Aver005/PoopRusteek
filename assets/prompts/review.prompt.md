@@ -10,13 +10,13 @@
 
 Используй bash/powershell для получения изменений. Доступны те же инструменты, что в стандартном режиме. Вот форма вызова:
 
-```json
-{
-  "tool": "powershell",
-  "args": {
-    "command": "git diff HEAD"
-  }
-}
+```xml
+<tool_use>
+<name>powershell</name>
+<arguments>
+{"command": "git diff HEAD"}
+</arguments>
+</tool_use>
 ```
 
 Другие полезные команды:
