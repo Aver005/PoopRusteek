@@ -172,6 +172,16 @@ fn prepare_config_with(
         Ok(report) => notices.extend(report.notices()),
         Err(error) => notices.push(format!("Secrets were not moved to the keyring: {error}")),
     }
+    // Старый бинарь после отката мог записать свежий ключ: забираем его до затирания.
+    if let Some(legacy) = &legacy {
+        let imported = migrate::import_legacy_secrets(legacy, global, store);
+        if imported > 0 {
+            notices.push(format!(
+                "Picked up {imported} newer key(s) the old version wrote into {}.",
+                legacy.display()
+            ));
+        }
+    }
     if let Some(legacy) = &legacy
         && migrate::scrub_legacy_config(legacy, global, store)
     {
@@ -589,9 +599,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Метка без списка сессий (не знаем, что человек удалил): дополнять нельзя.
+    /// Метка без списка сессий: новая сессия старой папки дополняется, а удалённая
+    /// человеком старше метки и потому не возвращается.
     #[test]
-    fn a_marker_without_the_session_list_tops_up_nothing() {
+    fn a_marker_without_the_session_list_tops_up_only_sessions_newer_than_it() {
         let root = dir("nolist");
         let (old, new) = (root.join("old"), root.join("new"));
         put(&old.join("sessions/s1.json"), "first");
@@ -604,8 +615,8 @@ mod tests {
         std::fs::remove_file(new.join("sessions/s1.json")).unwrap();
         std::thread::sleep(Duration::from_millis(80));
         put(&old.join("sessions/s2.json"), "second");
-        assert_eq!(migrate::top_up_sessions(&old, &new, &|| {}), Ok(0));
-        assert!(!new.join("sessions/s2.json").exists());
+        assert_eq!(migrate::top_up_sessions(&old, &new, &|| {}), Ok(1));
+        assert!(new.join("sessions/s2.json").exists());
         assert!(!new.join("sessions/s1.json").exists());
         let _ = std::fs::remove_dir_all(&root);
     }

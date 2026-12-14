@@ -256,6 +256,68 @@ pub fn copy_legacy_config(legacy: &Path, new: &Path) -> LegacyConfig {
     }
 }
 
+/// Записи хранилища, на которые ссылается документ.
+fn keyring_ids(doc: &mut toml_edit::DocumentMut) -> Vec<String> {
+    fields::reference_slots(doc)
+        .into_iter()
+        .filter_map(
+            |(_, reference)| match crate::secrets::RefKind::parse(&reference) {
+                Ok(crate::secrets::RefKind::Keyring(id)) => Some(id),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// Старый бинарь после отката мог записать в старый конфиг свежий ключ. Он уходит в хранилище,
+/// если новый конфиг ссылается на ту же запись, а значение там другое. Возвращает число записей.
+/// Файл не новее нового конфига — старый бинарь с тех пор не писал, разбор пропускаем.
+pub fn import_legacy_secrets(legacy: &Path, new: &Path, store: &SecretStore) -> usize {
+    let (Some(old_time), Some(new_time)) = (modified(legacy), modified(new)) else {
+        return 0;
+    };
+    if old_time <= new_time {
+        return 0;
+    }
+    let (Ok(old_text), Ok(new_text)) =
+        (crate::util::read_text(legacy), crate::util::read_text(new))
+    else {
+        return 0;
+    };
+    let (Ok(mut old_doc), Ok(mut new_doc)) = (
+        old_text.parse::<toml_edit::DocumentMut>(),
+        new_text.parse::<toml_edit::DocumentMut>(),
+    ) else {
+        return 0;
+    };
+    let new_ids = keyring_ids(&mut new_doc);
+    // Один id с разными значениями в старом файле — неясно, какое верно: пропускаем.
+    let mut fresh: Vec<(String, Secret, bool)> = Vec::new();
+    for (slot, value) in fields::plaintext_slots(&mut old_doc) {
+        let id = slot.secret_id();
+        match fresh.iter_mut().find(|(known, _, _)| *known == id) {
+            Some((_, first, ok)) => *ok &= first.matches(&value),
+            None => fresh.push((id, value, true)),
+        }
+    }
+    let mut imported = 0;
+    for (id, value, consistent) in &fresh {
+        if !consistent || !new_ids.contains(id) {
+            continue;
+        }
+        // Хранилище недоступно или уже держит это значение — ничего не меняем.
+        let differs = match store.get(id) {
+            Ok(Some(stored)) => !stored.matches(value),
+            Ok(None) => true,
+            Err(_) => false,
+        };
+        if differs && store.set_verified(id, value).is_ok() {
+            imported += 1;
+        }
+    }
+    imported
+}
+
 /// Старый конфиг остаётся на месте ради отката: старый бинарь читает именно его. Когда ключи
 /// подтверждённо в хранилище, в нём затираются только значения секретов, настройки целы.
 /// Старый бинарь после отката увидит настройки и попросит токен заново.
@@ -280,15 +342,7 @@ pub fn scrub_legacy_config(legacy: &Path, new: &Path, store: &SecretStore) -> bo
         return false;
     }
     // Каждый ключ старого файла: в новом на него есть ссылка, и хранилище отдаёт то же значение.
-    let new_ids: Vec<String> = fields::reference_slots(&mut new_doc)
-        .into_iter()
-        .filter_map(
-            |(_, reference)| match crate::secrets::RefKind::parse(&reference) {
-                Ok(crate::secrets::RefKind::Keyring(id)) => Some(id),
-                _ => None,
-            },
-        )
-        .collect();
+    let new_ids = keyring_ids(&mut new_doc);
     for (slot, value) in &secrets {
         let id = slot.secret_id();
         let confirmed = new_ids.contains(&id)
@@ -454,8 +508,7 @@ fn marker_json(new: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// Сессии, которые видел перенос. `None` — метка без списка: дополнять нельзя, не зная, что
-/// человек мог удалить.
+/// Сессии, которые видел перенос. `None` — метка без списка (так писали только предрелизные сборки).
 fn marker_sessions(new: &Path) -> Option<std::collections::BTreeSet<String>> {
     let value = marker_json(new)?;
     let list = value.get("sessions")?.as_array()?;
@@ -475,9 +528,15 @@ fn relative_name(relative: &Path) -> String {
 /// папке. Удалённое человеком не возвращается, настройки (`whitelist.json`, `mcp.json`, `skills`…)
 /// не дополняются вовсе. Возвращает число скопированных; метка обновляется только при полном успехе.
 pub fn top_up_sessions(old: &Path, new: &Path, tick: &dyn Fn()) -> Result<usize, String> {
-    let (Some(since), Some(mut seen)) = (marker_started(new), marker_sessions(new)) else {
+    let Some(since) = marker_started(new) else {
         return Ok(0);
     };
+    // Метка без списка: «виденным» считаем то, что уже лежит в новой папке, удалённое не вернётся.
+    let mut seen = marker_sessions(new).unwrap_or_else(|| {
+        let mut present = Vec::new();
+        walk_files(new, &new.join("sessions"), &mut present);
+        present.iter().map(|p| relative_name(p)).collect()
+    });
     let started_ms = now_ms();
     let mut found = Vec::new();
     walk_files(old, &old.join("sessions"), &mut found);
@@ -982,6 +1041,83 @@ base_url = "http://localhost:1/v1"
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // ── свежий ключ от старого бинаря ──
+
+    const NEWER_TOKEN: &str = "ds-token-NEWER-0000000";
+
+    /// Новый конфиг уже на ссылках, старый файл переписан «старым бинарём» и новее.
+    fn rolled_back(tag: &str, old_text: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = dir(tag);
+        let (old, new) = (dir.join("old.toml"), dir.join("new.toml"));
+        std::fs::write(&new, LEGACY).unwrap();
+        std::fs::write(&old, old_text).unwrap();
+        (dir, old, new)
+    }
+
+    #[test]
+    fn a_key_written_by_the_old_binary_is_imported_and_scrubbed() {
+        let (dir, old, new) =
+            rolled_back("fresh", &LEGACY.replace("ds-token-1234567890", NEWER_TOKEN));
+        let (backend, store) = store();
+        run(&new, &store).unwrap();
+        set_age(&old, &new);
+        assert_eq!(import_legacy_secrets(&old, &new, &store), 1);
+        assert_eq!(
+            backend.data.lock().unwrap()["global/deepseek-token"].expose(),
+            NEWER_TOKEN
+        );
+        assert!(scrub_legacy_config(&old, &new, &store));
+        let text = std::fs::read_to_string(&old).unwrap();
+        assert!(!text.contains(NEWER_TOKEN), "{text}");
+        assert_eq!(import_legacy_secrets(&old, &new, &store), 0, "nothing left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_file_that_is_not_newer_is_not_read_and_empty_values_never_win() {
+        let (dir, old, new) = rolled_back(
+            "notnewer",
+            &LEGACY.replace("ds-token-1234567890", NEWER_TOKEN),
+        );
+        let (backend, store) = store();
+        run(&new, &store).unwrap();
+        set_age(&new, &old);
+        assert_eq!(import_legacy_secrets(&old, &new, &store), 0);
+        assert_eq!(
+            backend.data.lock().unwrap()["global/deepseek-token"].expose(),
+            "ds-token-1234567890"
+        );
+        // Пустое значение в свежем старом файле хранилище не затирает.
+        std::fs::write(&old, LEGACY.replace("ds-token-1234567890", "")).unwrap();
+        set_age(&old, &new);
+        assert_eq!(import_legacy_secrets(&old, &new, &store), 0);
+        assert_eq!(
+            backend.data.lock().unwrap()["global/deepseek-token"].expose(),
+            "ds-token-1234567890"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_the_new_config_does_not_reference_is_not_imported() {
+        let (dir, old, new) = rolled_back(
+            "unknown",
+            &LEGACY.replace("ds-token-1234567890", NEWER_TOKEN),
+        );
+        std::fs::write(
+            &new,
+            "[ui]
+theme = \"x\"
+",
+        )
+        .unwrap();
+        let (backend, store) = store();
+        set_age(&old, &new);
+        assert_eq!(import_legacy_secrets(&old, &new, &store), 0);
+        assert!(backend.data.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ── старая папка данных ──
 
     fn populate(old: &Path) {
@@ -1102,6 +1238,39 @@ base_url = "http://localhost:1/v1"
             old.join("sessions/s1.json").exists(),
             "the old copy is kept"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Метка без списка сессий не отключает дополнение: «виденным» считается то, что уже лежит.
+    #[test]
+    fn a_marker_without_a_sessions_list_still_tops_up_and_then_records_the_list() {
+        let dir = dir("topup-nolist");
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        for (root, name) in [(&old, "a"), (&old, "b"), (&old, "c"), (&new, "a")] {
+            std::fs::create_dir_all(root.join("sessions")).unwrap();
+            std::fs::write(root.join("sessions").join(format!("{name}.json")), name).unwrap();
+        }
+        // `c` старше метки: дополнение его не берёт.
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(old.join("sessions/c.json"))
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        let since = now_ms() - 600_000;
+        std::fs::write(
+            new.join(super::super::paths::DATA_MARKER),
+            format!("{{\"started_ms\": {since}}}"),
+        )
+        .unwrap();
+        assert!(marker_sessions(&new).is_none());
+        assert_eq!(top_up_sessions(&old, &new, &|| {}), Ok(1));
+        assert!(new.join("sessions/b.json").exists());
+        assert!(!new.join("sessions/c.json").exists());
+        let seen = marker_sessions(&new).expect("the list is written now");
+        assert!(seen.contains("sessions/a.json"), "{seen:?}");
+        assert_eq!(top_up_sessions(&old, &new, &|| {}), Ok(0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
