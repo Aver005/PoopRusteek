@@ -10,17 +10,24 @@ use crate::error::AppResult;
 impl App {
     /// Открыть экран и прочитать сессии в фоне: цикл событий диск не ждёт.
     pub(crate) fn open_resume(&mut self) {
-        self.state.resume.open();
+        let generation = self.state.resume.open();
         self.state.view = View::Resume;
         let event_tx = self.event_tx.clone();
         tokio::task::spawn_blocking(move || {
             let sessions = crate::session::list_sessions().unwrap_or_default();
-            let _ = event_tx.send(AppEvent::ResumeSessionsLoaded(sessions));
+            let _ = event_tx.send(AppEvent::ResumeSessionsLoaded {
+                generation,
+                sessions,
+            });
         });
     }
 
-    pub(crate) fn on_resume_loaded(&mut self, sessions: Vec<crate::session::SessionSummary>) {
-        self.state.resume.apply(sessions);
+    pub(crate) fn on_resume_loaded(
+        &mut self,
+        generation: u64,
+        sessions: Vec<crate::session::SessionSummary>,
+    ) {
+        self.state.resume.apply(generation, sessions);
         self.refilter_resume();
     }
 
@@ -53,9 +60,7 @@ impl App {
             KeyCode::Enter => {
                 if let Some(id) = self.state.resume.selected_id(&self.state.workspace_path) {
                     self.state.view = View::Chat;
-                    if let Err(error) = self.handle_load_session(&id).await {
-                        self.state.status_message = format!("Cannot open the session: {error}");
-                    }
+                    self.handle_load_session(&id);
                 }
             }
             _ => {

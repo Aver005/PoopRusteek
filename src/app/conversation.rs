@@ -56,7 +56,7 @@ pub struct ToolRun {
 }
 
 /// Сообщение, набранное, пока шёл ход: уходит моделью после его конца.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QueuedMessage {
     /// Текст с развёрнутыми вставками; файловые чипы остаются в нём плейсхолдерами.
     pub text: String,
@@ -118,6 +118,9 @@ pub struct Conversation {
     /// Очередь стоит: последний ход упал, и решает человек (Enter на пустом
     /// поле шлёт следующее, Esc возвращает в поле).
     pub queue_paused: bool,
+    /// Сообщение собирается в фоне (`@файлы`, вложения): номер сборки и оригинал,
+    /// который Esc вернёт в поле.
+    pub preparing: Option<(u64, QueuedMessage)>,
 }
 
 impl Conversation {
@@ -146,6 +149,7 @@ impl Conversation {
             current_tool: None,
             queued: std::collections::VecDeque::new(),
             queue_paused: false,
+            preparing: None,
         }
     }
 
@@ -160,6 +164,7 @@ impl Conversation {
     /// Один признак на всех — их было пять разных.
     pub fn is_busy(&self) -> bool {
         self.agent_task.is_some()
+            || self.preparing.is_some()
             || self.compacting.is_some()
             || self.generation.active
             || self.fenced

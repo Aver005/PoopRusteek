@@ -741,7 +741,7 @@ fn resume(config: &mut Config) -> AppState {
     let theme = config.ui.theme.clone();
     let mut state = base(config, &theme);
     state.view = View::Resume;
-    state.resume.open();
+    let generation = state.resume.open();
     let titles = [
         "Починить падающий тест items::range",
         "Перенести конфиг CI на reusable workflow",
@@ -783,7 +783,7 @@ fn resume(config: &mut Config) -> AppState {
             broken: false,
         })
         .collect();
-    state.resume.apply(sessions);
+    state.resume.apply(generation, sessions);
     let page = crate::app::list::page_rows(40, crate::app::list::rows::SESSION);
     for _ in 0..8 {
         state

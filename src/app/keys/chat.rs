@@ -214,9 +214,7 @@ impl App {
     async fn open_landing_pick(&mut self) {
         if let Some(id) = self.state.landing.selected_id() {
             self.state.landing.clear_cursor();
-            if let Err(error) = self.handle_load_session(&id).await {
-                self.state.status_message = format!("Cannot open the session: {error}");
-            }
+            self.handle_load_session(&id);
         }
     }
 
@@ -260,7 +258,8 @@ impl App {
 
         // Команды и ввод цели во время хода не ставим в очередь: у них свой
         // порядок, и они меняют то, что ход читает. Текст остаётся в поле.
-        let turn_running = self.state.focused().generation.active;
+        let turn_running =
+            self.state.focused().generation.active || self.state.focused().preparing.is_some();
         if turn_running && (input.starts_with('/') || self.state.goal.mode) {
             self.state.status_message =
                 "Commands wait for the turn to end — Esc cancels it".to_string();

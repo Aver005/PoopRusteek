@@ -22,7 +22,7 @@ pub struct PasteChunk {
 }
 
 /// Файлы, брошенные в поле ввода: в тексте — чип с именем, полные пути — здесь.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileChip {
     /// Чип в буфере: `[📎 report.pdf]` или `[📎 7 files]`.
     pub placeholder: String,

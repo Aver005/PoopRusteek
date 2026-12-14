@@ -290,7 +290,7 @@ pub struct RemoteSessionInfo {
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AttachedFile {
     pub display_name: String,
     pub path: String,

@@ -131,6 +131,7 @@ impl App {
                 current_tool: None,
                 queued: std::collections::VecDeque::new(),
                 queue_paused: false,
+                preparing: None,
             });
         Ok(())
     }
@@ -344,6 +345,7 @@ impl App {
             current_tool: None,
             queued: std::collections::VecDeque::new(),
             queue_paused: false,
+            preparing: None,
         }
     }
 

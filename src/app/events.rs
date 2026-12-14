@@ -215,6 +215,24 @@ pub enum AppEvent {
     /// успела отправить, уже прошло через очередь раньше этого события.
     TurnFenced(ConversationId),
 
+    /// Сообщение человека собрано в фоне (`@файлы`, вложения): пора запускать ход.
+    TurnMessageReady {
+        conversation: ConversationId,
+        ticket: u64,
+        message: ChatMessage,
+    },
+
+    /// Файл локальной сессии прочитан в фоне (`/load`, `/resume`). `generation`
+    /// — номер открытия: ответ на устаревшее отбрасывается.
+    LocalSessionRead {
+        conversation: ConversationId,
+        generation: u64,
+        session_id: String,
+        result: Result<crate::session::Session, String>,
+        /// Очередь сообщений, не ушедшая в прошлом запуске.
+        queued: Vec<super::conversation::QueuedMessage>,
+    },
+
     /// Result of a background remote-session fetch (started by `/load`).
     SessionFetched {
         conversation: ConversationId,
@@ -294,7 +312,10 @@ pub enum AppEvent {
     /// Фоновое чтение списка сессий для главного экрана закончилось.
     LandingSessionsLoaded(Vec<crate::session::SessionSummary>),
     /// Список для экрана `/resume`, прочитанный в фоне.
-    ResumeSessionsLoaded(Vec<crate::session::SessionSummary>),
+    ResumeSessionsLoaded {
+        generation: u64,
+        sessions: Vec<crate::session::SessionSummary>,
+    },
 
     /// Фоновый скан папки для `@путь` закончился. `generation` — номер
     /// запроса: ответ на устаревший запрос отбрасывается.

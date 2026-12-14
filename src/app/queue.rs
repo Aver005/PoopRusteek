@@ -4,6 +4,7 @@
 
 use super::conversation::{ConversationId, QueuedMessage};
 use super::input::FileChip;
+use super::persist::PersistJob;
 use super::{App, AppState};
 use crate::error::AppResult;
 use crate::provider::AttachedFile;
@@ -12,7 +13,14 @@ impl AppState {
     /// Вернуть очередь фокусного чата в поле ввода: текст, файловые чипы
     /// настоящими вложениями и файлы `/attach`. Сколько сообщений вернулось.
     pub(crate) fn restore_queued_to_input(&mut self) -> usize {
-        let queued: Vec<QueuedMessage> = self.focused_mut().queued.drain(..).collect();
+        // Недособранное сообщение шло раньше очереди: оно и встаёт первым.
+        let preparing = self
+            .focused_mut()
+            .preparing
+            .take()
+            .map(|(_, message)| message);
+        let rest: Vec<QueuedMessage> = self.focused_mut().queued.drain(..).collect();
+        let queued: Vec<QueuedMessage> = preparing.into_iter().chain(rest).collect();
         let count = queued.len();
         for message in queued {
             self.input.append_restored(&message.text, message.chips);
@@ -50,11 +58,10 @@ pub(crate) fn chip_files(chips: &[FileChip]) -> Vec<AttachedFile> {
 }
 
 impl App {
-    /// Отправить текст человека ходом в беседе `conversation`: развернуть
-    /// `@файл`, собрать вложения и запустить ход. Файлы приходят с сообщением
-    /// (`chips` — перетащенные, `named` — из `/attach`): общего списка
-    /// вложений эта функция не читает и не трогает, а заметки пишет в свою
-    /// беседу, а не в ту, что на экране.
+    /// Отправить текст человека ходом в беседе `conversation`. `@файл` и
+    /// вложения читаются в фоне (инвариант 1), ход запускает `on_turn_message_ready`;
+    /// пока сообщение собирается, беседа занята и очередь ждёт. Файлы приходят
+    /// с сообщением (`chips` — перетащенные, `named` — из `/attach`).
     pub(crate) async fn send_user_text(
         &mut self,
         conversation: ConversationId,
@@ -72,28 +79,117 @@ impl App {
                     "Cleaned {killed} ephemeral job(s) before the new turn."
                 )));
         }
-        let expanded = self.expand_file_mentions(&input);
-        let provider = self
-            .state
-            .conversations
-            .get(conversation)
-            .and_then(|conv| conv.provider.clone());
-        let accepts = |path: &std::path::Path| {
-            provider
-                .as_ref()
-                .is_some_and(|provider| provider.accepts_attachment(path))
+        let workspace = self.state.workspace();
+        let Some(target) = self.state.conversations.get_mut(conversation) else {
+            return Ok(());
         };
-        let message = turn_message(
-            &expanded,
-            &input,
-            &chips,
-            named,
-            &self.state.workspace(),
-            &accepts,
-        );
+        let ticket = PREPARE_TICKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let original = QueuedMessage {
+            text: input.clone(),
+            chips: chips.clone(),
+            named: named.clone(),
+        };
+        target.preparing = Some((ticket, original));
+        let provider = target.provider.clone();
+        let event_tx = self.event_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let expanded = crate::cli::file_mentions::expand(&input, &workspace);
+            let accepts = |path: &std::path::Path| {
+                provider
+                    .as_ref()
+                    .is_some_and(|provider| provider.accepts_attachment(path))
+            };
+            let message = turn_message(&expanded, &input, &chips, named, &workspace, &accepts);
+            let _ = event_tx.send(super::events::AppEvent::TurnMessageReady {
+                conversation,
+                ticket,
+                message,
+            });
+        });
+        Ok(())
+    }
+
+    /// Сообщение собрано: запустить ход, если сборку не отменили (Esc, `/clear`).
+    pub(crate) async fn on_turn_message_ready(
+        &mut self,
+        conversation: ConversationId,
+        ticket: u64,
+        message: crate::provider::ChatMessage,
+    ) {
+        let Some(target) = self.state.conversations.get_mut(conversation) else {
+            return;
+        };
+        if target.preparing.as_ref().map(|(own, _)| *own) != Some(ticket) {
+            return;
+        }
+        target.preparing = None;
         // Человек написал сам — цепочка автоматических побудок оборвана.
         self.reset_timer_wakes(conversation);
-        self.send_turn(conversation, Some(message)).await
+        if let Err(error) = self.send_turn(conversation, Some(message)).await
+            && let Some(target) = self.state.conversations.get_mut(conversation)
+        {
+            target
+                .messages
+                .push(crate::provider::ChatMessage::ui_system(&format!(
+                    "Message failed: {error}"
+                )));
+        }
+    }
+
+    /// Записать на диск очереди, изменившиеся с прошлой записи: убитый процесс
+    /// не уносит набранное во время хода. Зовётся после каждой пачки событий.
+    pub(crate) fn persist_queues(&mut self) {
+        for conv in self.state.conversations.iter() {
+            if conv.is_background_kind() {
+                continue;
+            }
+            let print = queue_fingerprint(&conv.queued);
+            let (session, saved) = self
+                .saved_queues
+                .get(&conv.id)
+                .cloned()
+                .unwrap_or_else(|| (conv.session_id.clone(), 0));
+            // Чат ушёл в другую сессию: её прежняя очередь уже в поле ввода.
+            if session != conv.session_id && saved != 0 {
+                self.persister.enqueue(PersistJob::WriteQueued {
+                    session_id: session.clone(),
+                    queued: Vec::new(),
+                });
+            }
+            let base = if session == conv.session_id { saved } else { 0 };
+            if print != base {
+                self.persister.enqueue(PersistJob::WriteQueued {
+                    session_id: conv.session_id.clone(),
+                    queued: conv.queued.iter().cloned().collect(),
+                });
+            }
+            self.saved_queues
+                .insert(conv.id, (conv.session_id.clone(), print));
+        }
+    }
+
+    /// Очередь, оставшаяся в файле открытой сессии, — в поле ввода; файл стирается.
+    pub(crate) fn restore_saved_queue(
+        &mut self,
+        session_id: &str,
+        saved: Vec<QueuedMessage>,
+    ) -> usize {
+        if saved.is_empty() {
+            return 0;
+        }
+        for message in &saved {
+            self.state
+                .input
+                .append_restored(&message.text, message.chips.clone());
+            for file in &message.named {
+                crate::app::attachments::push_unique(&mut self.state.attached_files, file.clone());
+            }
+        }
+        self.persister.enqueue(PersistJob::WriteQueued {
+            session_id: session_id.to_string(),
+            queued: Vec::new(),
+        });
+        saved.len()
     }
 
     /// Отправить следующее сообщение той очереди, чей чат освободился. Зовётся
@@ -133,6 +229,22 @@ impl App {
         }
     }
 }
+
+/// Отпечаток очереди; пустая — 0, как и не записанная ни разу.
+fn queue_fingerprint(queued: &std::collections::VecDeque<QueuedMessage>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if queued.is_empty() {
+        return 0;
+    }
+    let mut hasher = std::hash::DefaultHasher::new();
+    serde_json::to_string(queued)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish().max(1)
+}
+
+/// Номер фоновой сборки сообщения: ответ отменённой сборки узнаётся по нему.
+static PREPARE_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Сообщение для модели: текст, чипы и `@файл` из текста, файлы `/attach`.
 /// Чистая функция — вся «память» об окружении приходит аргументами.
@@ -182,6 +294,33 @@ mod tests {
 
     fn state() -> AppState {
         AppState::new(Conversation::fresh_main(None))
+    }
+
+    /// Esc, пока сообщение собирается в фоне: оно встаёт в поле первым, очередь за ним.
+    #[test]
+    fn esc_while_a_message_is_being_prepared_puts_it_back_ahead_of_the_queue() {
+        let mut state = state();
+        state.focused_mut().preparing = Some((7, queued("first")));
+        state.focused_mut().queued.push_back(queued("second"));
+        assert!(state.focused().is_busy(), "пока собирается, очередь ждёт");
+
+        assert_eq!(state.restore_queued_to_input(), 2);
+        let first = state.input.buffer.find("first").expect("first is back");
+        let second = state.input.buffer.find("second").expect("second is back");
+        assert!(first < second);
+        assert!(state.focused().preparing.is_none());
+        assert!(!state.focused().is_busy());
+    }
+
+    #[test]
+    fn a_queue_fingerprint_is_zero_only_when_empty_and_follows_the_text() {
+        let mut queue = std::collections::VecDeque::new();
+        assert_eq!(queue_fingerprint(&queue), 0);
+        queue.push_back(queued("a"));
+        let one = queue_fingerprint(&queue);
+        assert_ne!(one, 0);
+        queue[0].text = "b".to_string();
+        assert_ne!(queue_fingerprint(&queue), one);
     }
 
     /// Esc с файлами: текст возвращается вместе с чипом, а чип снова даёт файл.

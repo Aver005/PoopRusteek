@@ -166,6 +166,8 @@ pub struct App {
     /// Serialized off-loop writer for session/history files — see
     /// `app::persist` for why ordering matters.
     persister: persist::Persister,
+    /// Сессия и отпечаток последней записанной очереди каждого чата: пишем только перемены.
+    saved_queues: std::collections::HashMap<conversation::ConversationId, (String, u64)>,
     /// The running API server (`/serve on`, `--serve`), if any.
     server: Option<crate::server::ServerHandle>,
     /// Monotonic server-launch counter — see `AppEvent::ServerStarted`.
@@ -377,6 +379,8 @@ pub struct AppState {
     pub gateway_view: gateway_view::GatewayView,
     pub search: search::SearchViewState,
     pub resume: resume::ResumeState,
+    /// Номер последнего открытия сессии: файл читается в фоне, старый ответ отбрасывается.
+    pub session_load: u64,
     pub themes: themes::ThemesViewState,
     pub workspace_path: String,
     /// Секция системного промпта из `AGENTS.md` рабочей папки и глобальных
@@ -482,6 +486,7 @@ impl AppState {
             gateway_view: gateway_view::GatewayView::default(),
             search: search::SearchViewState::default(),
             resume: resume::ResumeState::default(),
+            session_load: 0,
             themes: themes::ThemesViewState::default(),
             workspace_path: String::new(),
             instructions_section: String::new(),
@@ -724,6 +729,7 @@ impl App {
             semantic,
             runtime,
             persister,
+            saved_queues: std::collections::HashMap::new(),
             server: None,
             server_generation: 0,
             provider_models,
@@ -891,6 +897,7 @@ impl App {
         // Единственный выход очереди: что бы ни освободило чат — ход,
         // `/compact`, отмена, — следующее сообщение уходит отсюда.
         dirty |= self.drain_idle_queue().await;
+        self.persist_queues();
 
         if self.state.view == View::Mcp {
             dirty |= self.state.mcp_status.refresh_view(&self.mcp).await;
@@ -1035,6 +1042,24 @@ impl App {
             } => {
                 self.spawn_sub_agent(parent, label, prompt).await?;
             }
+            AppEvent::TurnMessageReady {
+                conversation,
+                ticket,
+                message,
+            } => {
+                self.on_turn_message_ready(conversation, ticket, message)
+                    .await;
+            }
+            AppEvent::LocalSessionRead {
+                conversation,
+                generation,
+                session_id,
+                result,
+                queued,
+            } => {
+                self.on_local_session_read(conversation, generation, &session_id, result, queued)
+                    .await;
+            }
             AppEvent::SessionFetched {
                 conversation,
                 session_id,
@@ -1139,7 +1164,10 @@ impl App {
                 self.state.search.apply_results(&query, matches);
             }
             AppEvent::LandingSessionsLoaded(sessions) => self.state.landing.apply(sessions),
-            AppEvent::ResumeSessionsLoaded(sessions) => self.on_resume_loaded(sessions),
+            AppEvent::ResumeSessionsLoaded {
+                generation,
+                sessions,
+            } => self.on_resume_loaded(generation, sessions),
             AppEvent::AutocompleteReady { generation, items } => {
                 self.on_autocomplete_ready(generation, items);
             }
@@ -1646,10 +1674,6 @@ impl App {
 
     fn render(&self, terminal: &mut crate::tui::TuiTerminal) -> AppResult<()> {
         crate::tui::render::render(terminal, &self.state, &self.config)
-    }
-
-    fn expand_file_mentions(&self, input: &str) -> String {
-        crate::cli::file_mentions::expand(input, &self.state.workspace())
     }
 }
 

@@ -279,11 +279,52 @@ pub fn local_exists(id: &str) -> bool {
 /// existed (not an error — `/delete` treats "already gone" as success).
 pub fn delete_local(id: &str, _config: &Config) -> AppResult<bool> {
     let path = Config::sessions_dir().join(format!("{id}.json"));
+    let _ = std::fs::remove_file(queued_path(id));
     if !path.exists() {
         return Ok(false);
     }
     std::fs::remove_file(&path)?;
     Ok(true)
+}
+
+/// Очередь сообщений чата лежит отдельно от сессии: она меняется посреди хода.
+fn queued_path(id: &str) -> std::path::PathBuf {
+    Config::data_dir().join("queued").join(format!("{id}.json"))
+}
+
+/// Записать очередь сессии; пустая очередь удаляет файл.
+pub fn write_queued<T: Serialize>(id: &str, items: &[T]) {
+    let path = queued_path(id);
+    if items.is_empty() {
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("queued-messages remove failed: {error}");
+        }
+        return;
+    }
+    let written = serde_json::to_vec(items)
+        .map_err(std::io::Error::other)
+        .and_then(|json| {
+            std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+            crate::util::atomic_write(&path, &json)
+        });
+    match written {
+        // В очереди тот же текст, что в истории: читать её нужно только владельцу.
+        Ok(()) => crate::config::restrict_to_owner(&path),
+        Err(error) => tracing::warn!("queued-messages write failed: {error}"),
+    }
+}
+
+/// Очередь, оставшаяся от прошлого запуска; нет файла или он битый — пусто.
+pub fn read_queued<T: serde::de::DeserializeOwned>(id: &str) -> Vec<T> {
+    let Ok(bytes) = std::fs::read(queued_path(id)) else {
+        return Vec::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        tracing::warn!("queued-messages file for {id} is unreadable: {error}");
+        Vec::new()
+    })
 }
 
 pub fn timestamp_now() -> String {
@@ -448,6 +489,17 @@ mod tests {
             msg.contains(&SESSION_VERSION.to_string()),
             "error should mention the expected version: {msg}"
         );
+    }
+
+    /// Очередь переживает перезапуск, а пустая стирает файл.
+    #[test]
+    fn a_written_queue_reads_back_and_an_empty_one_removes_the_file() {
+        let id = "pooprusteek_test_queued_round_trip";
+        write_queued(id, &["one".to_string(), "two".to_string()]);
+        assert_eq!(read_queued::<String>(id), ["one", "two"]);
+        write_queued::<String>(id, &[]);
+        assert!(!queued_path(id).exists());
+        assert!(read_queued::<String>(id).is_empty());
     }
 
     #[test]

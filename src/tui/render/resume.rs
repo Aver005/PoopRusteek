@@ -231,8 +231,9 @@ mod tests {
         let (cols, rows) = (80u16, 16u16);
         let mut state = AppState::new(Conversation::fresh_main(None));
         state.workspace_path = "D:\\demo".to_string();
-        state.resume.open();
+        let generation = state.resume.open();
         state.resume.apply(
+            generation,
             (0..30)
                 .map(|n| crate::session::SessionSummary {
                     id: format!("s{n}"),

@@ -35,7 +35,7 @@ impl App {
                 });
             }
             CommandResult::LoadSession(id) => {
-                self.handle_load_session(&id).await?;
+                self.handle_load_session(&id);
             }
             CommandResult::SetPanel(mode) => self.set_panel(mode),
             CommandResult::SetLanding(style) => self.set_landing(style),

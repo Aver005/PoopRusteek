@@ -78,7 +78,7 @@ impl App {
                         if let Some(&index) = visible.get(search.selected) {
                             let session_id = search.matches[index].session_id.clone();
                             self.state.view = View::Chat;
-                            self.handle_load_session(&session_id).await?;
+                            self.handle_load_session(&session_id);
                         }
                     }
                     _ => {}

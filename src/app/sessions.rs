@@ -6,14 +6,49 @@
 
 use super::events::{AppEvent, Modal};
 use super::{App, conversation, events};
-use crate::error::AppResult;
 use crate::provider::ChatMessage;
 use crate::session;
 use std::sync::Arc;
 
 impl App {
-    pub(super) async fn handle_load_session(&mut self, session_id: &str) -> AppResult<()> {
-        match session::load_local(session_id, &self.config) {
+    /// Открыть сессию: файл читается в фоне (инвариант 1), применяет его
+    /// `on_local_session_read`. Новое открытие отменяет ещё не прочитанное.
+    pub(super) fn handle_load_session(&mut self, session_id: &str) {
+        self.state.session_load += 1;
+        let generation = self.state.session_load;
+        let conversation = self.state.conversations.focused_id();
+        let session_id = session_id.to_string();
+        let config = self.config.clone();
+        let event_tx = self.event_tx.clone();
+        self.state.status_message = format!("Opening session {session_id}...");
+        tokio::task::spawn_blocking(move || {
+            let result = session::load_local(&session_id, &config).map_err(|e| e.to_string());
+            let queued = session::read_queued(&session_id);
+            let _ = event_tx.send(AppEvent::LocalSessionRead {
+                conversation,
+                generation,
+                session_id,
+                result,
+                queued,
+            });
+        });
+    }
+
+    pub(super) async fn on_local_session_read(
+        &mut self,
+        conversation: conversation::ConversationId,
+        generation: u64,
+        session_id: &str,
+        result: Result<session::Session, String>,
+        queued: Vec<conversation::QueuedMessage>,
+    ) {
+        // Пока файл читался, открыли другую сессию или ушли в другой чат.
+        if generation != self.state.session_load
+            || conversation != self.state.conversations.focused_id()
+        {
+            return;
+        }
+        match result {
             Ok(s) => {
                 self.state.focused_mut().messages = s.messages.clone();
                 // Заметки старого чата в загруженную сессию не попадают.
@@ -32,6 +67,7 @@ impl App {
                 self.state.input.selection_anchor = None;
                 self.state.autocomplete = Default::default();
                 self.state.restore_queued_to_input();
+                let unsent = self.restore_saved_queue(&s.id, queued);
                 self.state.focused_mut().generation.active = false;
                 let aborted = self.state.conversations.focused_id();
                 self.abort_turn_of(aborted);
@@ -40,6 +76,10 @@ impl App {
                 let count = s.messages.len();
                 self.state.status_message =
                     format!("Loaded local session {session_id} ({count} messages)");
+                if unsent > 0 {
+                    self.state.status_message +=
+                        &format!(", {unsent} unsent message(s) back in the input");
+                }
 
                 if s.broken {
                     self.state.focused_mut().messages.push(ChatMessage::system(
@@ -116,7 +156,6 @@ impl App {
                 }
             }
         }
-        Ok(())
     }
 
     /// Apply the result of a background aliveness check (started by
@@ -590,6 +629,22 @@ mod tests {
         App::new(config).await.expect("the app starts")
     }
 
+    /// `/load` целиком: фоновое чтение файла и применение его события.
+    async fn load(app: &mut App, id: &str) {
+        app.handle_load_session(id);
+        loop {
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(30), app.event_rx.recv())
+                    .await
+                    .expect("the session file is read")
+                    .expect("the channel is open");
+            if matches!(event, AppEvent::LocalSessionRead { .. }) {
+                app.handle_event(event).await.unwrap();
+                return;
+            }
+        }
+    }
+
     fn forget(id: &str) {
         let _ = std::fs::remove_file(Config::sessions_dir().join(format!("{id}.json")));
     }
@@ -611,7 +666,7 @@ mod tests {
         let from_b = save_from("b");
         let provider = rig.main();
         app.state.focused_mut().provider = Some(Arc::clone(&provider));
-        app.handle_load_session(&from_b).await.unwrap();
+        load(&mut app, &from_b).await;
         let loaded = app.state.focused().messages.clone();
         assert_eq!(loaded.len(), 4, "the saved history came back");
         ask_with(&provider, loaded).await.0.unwrap();
@@ -625,7 +680,7 @@ mod tests {
         let from_a = save_from("a");
         let own = rig.main();
         app.state.focused_mut().provider = Some(Arc::clone(&own));
-        app.handle_load_session(&from_a).await.unwrap();
+        load(&mut app, &from_a).await;
         let loaded = app.state.focused().messages.clone();
         ask_with(&own, loaded).await.0.unwrap();
         let seen = rig.fakes["a"].last_messages();

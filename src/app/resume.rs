@@ -16,6 +16,8 @@ pub struct ResumeState {
     pub all_projects: bool,
     pub filter: InputState,
     pub cursor: ListCursor,
+    /// Номер открытия экрана: список от прошлого открытия отбрасывается.
+    pub generation: u64,
 }
 
 /// Одна ли это папка: без хвостового разделителя и его вида; регистр не важен
@@ -30,15 +32,20 @@ fn same_folder(a: &str, b: &str) -> bool {
 
 impl ResumeState {
     /// Открыть экран заново: курсор и фильтр сброшены, список ждёт чтения.
-    pub fn open(&mut self) {
+    pub fn open(&mut self) -> u64 {
         *self = Self {
             loading: true,
+            generation: self.generation + 1,
             ..Self::default()
         };
+        self.generation
     }
 
-    /// Положить прочитанный список.
-    pub fn apply(&mut self, sessions: Vec<SessionSummary>) {
+    /// Положить прочитанный список, если он прочитан для этого открытия.
+    pub fn apply(&mut self, generation: u64, sessions: Vec<SessionSummary>) {
+        if generation != self.generation {
+            return;
+        }
         self.sessions = sessions
             .into_iter()
             .filter(|s| s.tag.as_deref() != Some(GOAL_SYSTEM_TAG))
@@ -113,15 +120,18 @@ mod tests {
 
     fn state() -> ResumeState {
         let mut state = ResumeState::default();
-        state.open();
+        let generation = state.open();
         let mut goal = summary("g", "E:\\demo", "goal");
         goal.tag = Some(GOAL_SYSTEM_TAG.to_string());
-        state.apply(vec![
-            summary("a", "E:\\Demo\\", "Fix range test"),
-            summary("b", "E:/demo", "CI workflow"),
-            summary("c", "D:\\other", "Memory leak"),
-            goal,
-        ]);
+        state.apply(
+            generation,
+            vec![
+                summary("a", "E:\\Demo\\", "Fix range test"),
+                summary("b", "E:/demo", "CI workflow"),
+                summary("c", "D:\\other", "Memory leak"),
+                goal,
+            ],
+        );
         state
     }
 
@@ -155,6 +165,20 @@ mod tests {
             .map(|s| s.id.as_str())
             .collect();
         assert_eq!(ids, ["a", "b", "c"]);
+    }
+
+    /// Закрыли и открыли снова: список от первого открытия на новый экран не ляжет.
+    #[test]
+    fn a_list_read_for_an_earlier_opening_is_dropped() {
+        let mut state = ResumeState::default();
+        let first = state.open();
+        let second = state.open();
+        state.apply(first, vec![summary("old", "E:\\demo", "old")]);
+        assert!(state.loading);
+        assert!(state.visible("E:\\demo").is_empty());
+        state.apply(second, vec![summary("new", "E:\\demo", "new")]);
+        assert!(!state.loading);
+        assert_eq!(state.selected_id("E:\\demo").as_deref(), Some("new"));
     }
 
     #[test]
