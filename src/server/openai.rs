@@ -39,10 +39,10 @@ use std::sync::Arc;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Выбранный бэкенд: провайдер, модель для журнала и признак «идёт через шлюз».
-struct Chosen {
-    provider: Arc<dyn LLMProvider>,
-    model: String,
-    routed: bool,
+pub(super) struct Chosen {
+    pub(super) provider: Arc<dyn LLMProvider>,
+    pub(super) model: String,
+    pub(super) routed: bool,
 }
 
 /// A resolved backend, or a ready-to-return error response (boxed — see
@@ -75,7 +75,7 @@ pub(super) async fn route(
 }
 
 /// Read and size-cap a request body, or the ready-to-return error response.
-async fn read_body(request: Request<Incoming>) -> Result<Bytes, Box<Response<ApiBody>>> {
+pub(super) async fn read_body(request: Request<Incoming>) -> Result<Bytes, Box<Response<ApiBody>>> {
     http_body_util::Limited::new(request.into_body(), MAX_BODY_BYTES)
         .collect()
         .await
@@ -106,7 +106,7 @@ fn model_not_found(message: String) -> Response<ApiBody> {
 /// Resolve a model id to a backend and build its provider, or the
 /// ready-to-return error response (boxed — a `Response` dwarfs the Ok
 /// tuple, and clippy rightly flags a fat `Err`). Shared by chat + legacy.
-fn resolve_backend(model_id: &str, context: &ServerContext) -> BackendResult {
+pub(super) fn resolve_backend(model_id: &str, context: &ServerContext) -> BackendResult {
     let gateway = context.gateway.get();
     if gateway.is_enabled() {
         return resolve_routed(&gateway, model_id, context);
@@ -200,7 +200,7 @@ fn starting_response() -> Response<ApiBody> {
 
 /// Заголовки `x-pooprusteek-*` по тому, куда ушёл вызов. Без шлюза ничего не добавляется.
 /// Ошибочный ответ их не получает: «ответил такой-то» про отказ было бы неправдой.
-fn add_route_headers(response: &mut Response<ApiBody>, provider: &Arc<dyn LLMProvider>) {
+pub(super) fn add_route_headers(response: &mut Response<ApiBody>, provider: &Arc<dyn LLMProvider>) {
     if !response.status().is_success() {
         return;
     }
@@ -211,7 +211,7 @@ fn add_route_headers(response: &mut Response<ApiBody>, provider: &Arc<dyn LLMPro
     }
 }
 
-fn models_response(context: &ServerContext) -> Response<ApiBody> {
+pub(super) fn models_response(context: &ServerContext) -> Response<ApiBody> {
     let gateway = context.gateway.get();
     if gateway.is_enabled() {
         // Пустой список во время сборки клиент запомнил бы как «моделей нет».
@@ -345,7 +345,7 @@ fn wants_usage(body: &[u8]) -> bool {
 
 /// Как часто пустой SSE-комментарий держит соединение, пока ответ с
 /// инструментами копится: клиент не должен оборвать его по простою.
-const KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Пустой SSE-комментарий для [`KEEPALIVE`].
 const KEEPALIVE_FRAME: &[u8] = b": keep-alive\n\n";
@@ -360,18 +360,18 @@ const UPSTREAM_AUTH_MESSAGE: &str =
 
 const UPSTREAM_UNREACHABLE_MESSAGE: &str = "the upstream provider could not be reached";
 
-struct UpstreamError {
-    status: StatusCode,
-    message: String,
+pub(super) struct UpstreamError {
+    pub(super) status: StatusCode,
+    pub(super) message: String,
     /// Сколько апстрим просил подождать: уходит клиенту заголовком `Retry-After`.
-    retry_after: Option<std::time::Duration>,
+    pub(super) retry_after: Option<std::time::Duration>,
     /// Тег ошибки в теле: по нему клиенты OpenAI решают, повторять ли.
     kind: &'static str,
-    code: Option<&'static str>,
+    pub(super) code: Option<&'static str>,
 }
 
 impl UpstreamError {
-    fn new(status: StatusCode, message: String) -> Self {
+    pub(super) fn new(status: StatusCode, message: String) -> Self {
         let (kind, code) = if status == StatusCode::TOO_MANY_REQUESTS {
             ("rate_limit_error", Some("rate_limit_exceeded"))
         } else {
@@ -399,7 +399,7 @@ impl UpstreamError {
     }
 
     /// Код и тег по классу отказа; без класса — 502.
-    fn from_class(
+    pub(super) fn from_class(
         message: String,
         class: Option<FailureClass>,
         retry_after: Option<std::time::Duration>,
@@ -467,19 +467,19 @@ impl UpstreamError {
         mapped
     }
 
-    fn idle() -> Self {
+    pub(super) fn idle() -> Self {
         Self::new(StatusCode::GATEWAY_TIMEOUT, idle_timeout_message())
     }
 
     /// Поток закрылся без конца ответа — это обрыв, а не «stop».
-    fn closed_early() -> Self {
+    pub(super) fn closed_early() -> Self {
         Self::new(
             StatusCode::BAD_GATEWAY,
             "upstream closed the stream before finishing the reply".to_string(),
         )
     }
 
-    fn task_failed(what: &str, join_error: &tokio::task::JoinError) -> Self {
+    pub(super) fn task_failed(what: &str, join_error: &tokio::task::JoinError) -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             crate::util::join_error_text(what, join_error),
@@ -513,7 +513,7 @@ impl UpstreamError {
         }
     }
 
-    fn response(&self) -> Response<ApiBody> {
+    pub(super) fn response(&self) -> Response<ApiBody> {
         let mut response = json_response(self.status, &self.body());
         if let Some(wait) = self.retry_after
             && let Ok(value) = header::HeaderValue::from_str(&wait.as_secs().max(1).to_string())
@@ -531,7 +531,7 @@ impl UpstreamError {
 
 /// Ответ с инструментами целиком: вызов виден только в готовом ответе.
 /// Оборванный лимитом вызов дописывается, неразобранный — переспрашивается раз.
-async fn run_tool_completion(
+pub(super) async fn run_tool_completion(
     provider: &Arc<dyn LLMProvider>,
     request: &CompletionRequest,
     bridge: &ToolBridge,
@@ -657,7 +657,7 @@ fn tool_response(
 /// Задача ответа с инструментами; гард гасит её, когда клиент ушёл.
 type ToolWork = crate::util::AbortOnDrop<Result<(BridgedReply, String), UpstreamError>>;
 
-fn spawn_tool_work(
+pub(super) fn spawn_tool_work(
     provider: Arc<dyn LLMProvider>,
     request: CompletionRequest,
     bridge: ToolBridge,
@@ -767,7 +767,7 @@ async fn blocking_completion(
 
 /// Обычный ответ и удаление одноразовой серверной сессии; ошибка — готовый
 /// ответ с кодом из [`UpstreamError`]. Общая половина чата и legacy.
-async fn run_blocking_completion(
+pub(super) async fn run_blocking_completion(
     provider: &Arc<dyn LLMProvider>,
     request: CompletionRequest,
 ) -> Result<CompletionResponse, Box<Response<ApiBody>>> {
@@ -876,19 +876,19 @@ async fn tool_stream_held(
 
 /// Сколько держим ответ с инструментами ради честного кода, прежде чем начать keep-alive.
 #[cfg(not(test))]
-const TOOL_HOLD: std::time::Duration = KEEPALIVE;
+pub(super) const TOOL_HOLD: std::time::Duration = KEEPALIVE;
 #[cfg(test)]
-const TOOL_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
+pub(super) const TOOL_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Задача апстрима, её канал чанков и уборка за ней.
-struct Upstream {
-    task: crate::util::AbortOnDrop<crate::error::AppResult<()>>,
-    chunks: tokio::sync::mpsc::UnboundedReceiver<CompletionChunk>,
-    discard: crate::provider::SessionDiscard,
+pub(super) struct Upstream {
+    pub(super) task: crate::util::AbortOnDrop<crate::error::AppResult<()>>,
+    pub(super) chunks: tokio::sync::mpsc::UnboundedReceiver<CompletionChunk>,
+    pub(super) discard: crate::provider::SessionDiscard,
 }
 
 impl Upstream {
-    fn start(provider: Arc<dyn LLMProvider>, request: CompletionRequest) -> Self {
+    pub(super) fn start(provider: Arc<dyn LLMProvider>, request: CompletionRequest) -> Self {
         let discard = crate::provider::SessionDiscard::new(Arc::clone(&provider));
         let (chunk_tx, chunks) = tokio::sync::mpsc::unbounded_channel();
         // Гард: ушедший клиент гасит и задачу апстрима, а не оставляет её сиротой.
@@ -905,7 +905,9 @@ impl Upstream {
 
 /// Первый чанк, по которому можно отвечать: текст, вызов или конец. Чанки только с расходом
 /// ждут вместе с ним. Ошибка до него — ответ-ошибка, а не 200 с обрывом.
-async fn await_first(upstream: &mut Upstream) -> Result<VecDeque<CompletionChunk>, UpstreamError> {
+pub(super) async fn await_first(
+    upstream: &mut Upstream,
+) -> Result<VecDeque<CompletionChunk>, UpstreamError> {
     let mut seen = VecDeque::new();
     loop {
         match tokio::time::timeout(idle_timeout(), upstream.chunks.recv()).await {
@@ -977,11 +979,11 @@ impl Pump {
 }
 
 /// Через шлюз расход идёт отдельным чанком сразу за концом: ждём его недолго, и только если просили.
-const USAGE_WAIT_ROUTED: std::time::Duration = std::time::Duration::from_secs(1);
+pub(super) const USAGE_WAIT_ROUTED: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Respond immediately with an SSE body fed by a detached bridge task —
 /// the channel/poll_fn/header scaffolding both dialects used to duplicate.
-fn sse_stream_response<F, Fut>(bridge: F) -> Response<ApiBody>
+pub(super) fn sse_stream_response<F, Fut>(bridge: F) -> Response<ApiBody>
 where
     F: FnOnce(tokio::sync::mpsc::UnboundedSender<Bytes>) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -1179,7 +1181,7 @@ async fn drive_sse_bridge(
 }
 
 /// Чем кончилась задача апстрима: `None` — штатно.
-fn upstream_failure(
+pub(super) fn upstream_failure(
     joined: Result<crate::error::AppResult<()>, tokio::task::JoinError>,
 ) -> Option<UpstreamError> {
     match joined {

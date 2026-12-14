@@ -305,7 +305,7 @@ impl ServerApi {
     }
 
     pub fn is_implemented(self) -> bool {
-        matches!(self, ServerApi::Openai)
+        matches!(self, ServerApi::Openai | ServerApi::Anthropic)
     }
 }
 
@@ -1459,7 +1459,8 @@ mod tests {
         assert_eq!(ServerApi::parse("google"), Some(ServerApi::Gemini));
         assert_eq!(ServerApi::parse("grpc"), None);
         assert!(ServerApi::Openai.is_implemented());
-        assert!(!ServerApi::Anthropic.is_implemented());
+        assert!(ServerApi::Anthropic.is_implemented());
+        assert!(!ServerApi::Gemini.is_implemented());
     }
 
     #[test]

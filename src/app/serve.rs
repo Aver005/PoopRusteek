@@ -43,7 +43,7 @@ impl App {
                 if !api.is_implemented() {
                     self.state.push_system(&format!(
                         "The '{}' dialect is reserved but not implemented yet — only 'openai' \
-                         works today. The server keeps speaking openai.",
+                         and 'anthropic' work today. The server keeps its current dialect.",
                         api.label()
                     ));
                     return;

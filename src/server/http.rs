@@ -3,7 +3,7 @@
 //! dialect. No wire-format knowledge lives here — that's `openai.rs` (and
 //! future dialect modules).
 
-use super::{ServerSettings, ServerStats, catalog, openai};
+use super::{ServerSettings, ServerStats, anthropic, catalog, openai};
 use crate::app::events::AppEvent;
 use crate::config::{ProviderEntry, ServerApi};
 use crate::provider::LLMProvider;
@@ -206,6 +206,10 @@ async fn handle_request(
     let method = request.method().clone();
     let path = request.uri().path().to_string();
     let mut response = route(request, &context).await;
+    // Ошибки транспорта и общих слоёв клиент Anthropic ждёт в своём конверте.
+    if matches!(context.api, ServerApi::Anthropic) {
+        response = anthropic::reshape_error(response).await;
+    }
     if response.status().is_client_error() || response.status().is_server_error() {
         context.stats.errors.fetch_add(1, Ordering::Relaxed);
     }
@@ -237,7 +241,7 @@ async fn handle_request(
         );
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            "authorization, content-type"
+            "authorization, content-type, x-api-key, anthropic-version"
                 .parse()
                 .expect("static header value"),
         );
@@ -312,17 +316,24 @@ async fn route(request: Request<Incoming>, context: &Arc<ServerContext>) -> Resp
     context.stats.requests.fetch_add(1, Ordering::Relaxed);
 
     if let Some(expected) = &context.api_key {
-        let authorized = request
+        let bearer = request
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .is_some_and(|token| token.trim() == expected);
+        // Клиенты Anthropic шлют ключ заголовком `x-api-key`; `anthropic-version` не требуется.
+        let api_key = request
+            .headers()
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|token| token.trim() == expected);
+        let authorized = bearer || api_key;
         if !authorized {
             return json_response(
                 StatusCode::UNAUTHORIZED,
                 &ErrorResponse::invalid_request(
-                    "missing or invalid bearer token (Authorization: Bearer …)",
+                    "missing or invalid API key (Authorization: Bearer … or x-api-key)",
                 ),
             );
         }
@@ -349,9 +360,9 @@ async fn route(request: Request<Incoming>, context: &Arc<ServerContext>) -> Resp
 
     let handled = match context.api {
         ServerApi::Openai => openai::route(request, context).await,
-        // Reserved dialects: the config parses, the seam exists, the
-        // inbound conversions don't yet (PLANS.md).
-        ServerApi::Anthropic | ServerApi::Gemini => Some(json_response(
+        ServerApi::Anthropic => anthropic::route(request, context).await,
+        // Зарезервированный диалект: конфиг читается, разбора запросов пока нет.
+        ServerApi::Gemini => Some(json_response(
             StatusCode::NOT_IMPLEMENTED,
             &ErrorResponse::server_error(format!(
                 "the '{}' API dialect is not implemented yet — set [server] api = \"openai\"",

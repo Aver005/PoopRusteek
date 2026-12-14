@@ -8,8 +8,9 @@
 //! - `catalog` — pure model-id → backend resolution (`deepseek-chat`,
 //!   `entry/model`, …), no I/O;
 //! - `http` — hyper transport: accept loop, auth, CORS, dialect dispatch;
-//! - `openai` — the OpenAI Chat Completions dialect (the only one
-//!   implemented today; `config::ServerApi` reserves Anthropic/Gemini).
+//! - `openai` — the OpenAI Chat Completions dialect;
+//! - `anthropic` — the Anthropic Messages dialect (`config::ServerApi`
+//!   still reserves Gemini).
 //!
 //! Session strategy is stateless-per-request (like the APIs it imitates):
 //! every completion runs on a fresh `LLMProvider::fork()`, and DeepSeek
@@ -21,6 +22,7 @@
 //! / `ServerStopped`), each tagged with a generation so a restarted
 //! server's events can't be mistaken for its predecessor's.
 
+mod anthropic;
 pub mod catalog;
 mod http;
 mod openai;
