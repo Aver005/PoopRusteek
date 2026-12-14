@@ -1,0 +1,27 @@
+# Модель объявила работу и замолчала; цикл напоминает один раз, работа делается.
+# Проверка по файловой системе: уверенный ответ над пустой папкой и есть баг.
+#
+# Нужен mock-сервис:
+#   ./sandbox.ps1 mock announces-then-works
+# или на хосте:
+#   pooprusteek mock-provider --port 811 \
+#     --script sandbox/mock-scripts/announces-then-works.toml
+name = "finishes-after-announcing"
+description = "An announcement without a tool call gets one reminder and the work is done"
+prompt = "Create todo.txt with one item: buy milk."
+workspace_template = "../../fixtures/empty"
+provider = "mock"
+timeout = 60
+max_steps = 6
+
+[expect]
+status = "completed"
+tools_used = ["write"]
+max_tool_errors = 0
+files_exist = ["todo.txt"]
+min_pass_rate = 1.0
+
+[[expect.trace]]
+action = "agent.step.announced_work"
+min_count = 1
+max_count = 1

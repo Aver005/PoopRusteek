@@ -93,6 +93,12 @@ sha2 = "0.11"
 # PTY for interactive CLI tools (arrow-key menus, REPLs)
 portable-pty = "0.9"
 
+# Инструменты `grep` и `glob`: обход с учётом .gitignore и маски путей.
+ignore = "0.4"
+globset = "0.4"
+# `web_fetch`: HTML страницы в markdown для модели.
+htmd = "0.7"
+
 # Semantic skill matching: local ONNX embeddings (multilingual-e5-small) +
 # Snowball stemming for the sparse half of the hybrid match. Slimmed
 # features: no image models, rustls instead of native-tls (matches reqwest).

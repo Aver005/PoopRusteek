@@ -5,10 +5,12 @@
 
 use super::{App, conversation, generation};
 use crate::app::events::AppEvent;
+use crate::custom::agents::AgentDef;
 use crate::error::AppResult;
 use crate::gateway::handle::CallSource;
 use crate::gateway::types::Role as ServiceRole;
 use crate::provider::{ChatMessage, Role};
+use crate::tools::gate::ToolGate;
 use std::sync::Arc;
 
 /// Сводку делает служебная модель, если роль настроена; иначе прежний провайдер
@@ -66,6 +68,8 @@ impl App {
         parent: conversation::ConversationId,
         title: String,
         prompt: String,
+        agent: Option<AgentDef>,
+        gate: ToolGate,
     ) -> AppResult<()> {
         // Провайдер того чата, что запросил: у параллельных чатов он бывает свой.
         let parent_provider = self
@@ -94,18 +98,21 @@ impl App {
         let mut generation = generation::GenerationState::default();
         generation.begin(std::time::Instant::now());
 
-        let handle = self.runtime.spawn(super::runtime::TurnSpec::background(
-            id,
-            Arc::clone(&provider),
-            &prompt,
-            &system_prompt,
-            &self.config,
-            crate::context::ContextSpec::new(
-                &self.config.context,
-                self.state.provider_context_window,
-                &session_id,
-            ),
-        ));
+        let handle = self.runtime.spawn(
+            super::runtime::TurnSpec::background(
+                id,
+                Arc::clone(&provider),
+                &prompt,
+                &system_prompt,
+                &self.config,
+                crate::context::ContextSpec::new(
+                    &self.config.context,
+                    self.state.provider_context_window,
+                    &session_id,
+                ),
+            )
+            .restricted(agent.as_ref(), &gate),
+        );
 
         self.state
             .conversations
@@ -125,6 +132,7 @@ impl App {
                 broken: false,
                 context_used: 0,
                 compact_mode: None,
+                plan_mode: false,
                 compacting: None,
                 deferred: Vec::new(),
                 fenced: false,
@@ -144,6 +152,8 @@ impl App {
             parent,
             question.clone(),
             question.clone(),
+            None,
+            ToolGate::default(),
         )
         .await?;
         self.state
@@ -160,12 +170,16 @@ impl App {
         parent: conversation::ConversationId,
         label: String,
         prompt: String,
+        agent: Option<AgentDef>,
+        gate: ToolGate,
     ) -> AppResult<()> {
         self.spawn_background_agent(
             conversation::ConversationKind::SubAgent,
             parent,
             label.clone(),
             prompt,
+            agent,
+            gate,
         )
         .await?;
         self.note_to(
@@ -339,6 +353,7 @@ impl App {
             broken: false,
             context_used: 0,
             compact_mode: None,
+            plan_mode: false,
             compacting: None,
             deferred: Vec::new(),
             fenced: false,

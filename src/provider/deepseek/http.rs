@@ -130,7 +130,7 @@ impl DeepseekProvider {
         // auto-decompression, and gzip isn't among our enabled features — a
         // server honoring it would hand us bytes we'd garble.
         headers.insert("Content-Type", HeaderValue::from_static("application/json"));
-        super::client::insert_identity(&mut headers, &self.client_version);
+        super::client::insert_identity(&mut headers, &self.client_version, self.device_id.as_ref());
         headers.insert("accept-charset", HeaderValue::from_static("UTF-8"));
         let bearer = format!("Bearer {}", self.token);
         headers.insert(

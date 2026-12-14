@@ -5,6 +5,7 @@ use crate::agent::tools_step::{ToolExecContext, ToolOutcome};
 use crate::app::conversation::ConversationId;
 use crate::app::events::{AgentEvent, AgentResult, AppEvent};
 use crate::app::runtime::TurnSpec;
+use crate::custom::agents::AgentDef;
 use crate::provider::ChatMessage;
 use std::future::Future;
 use std::pin::Pin;
@@ -33,11 +34,17 @@ pub(super) fn run_task<'a>(
     ctx: &'a ToolExecContext<'_>,
     label: &'a str,
     prompt: String,
+    agent: Option<AgentDef>,
 ) -> Pin<Box<dyn Future<Output = ToolOutcome> + Send + 'a>> {
-    Box::pin(run(ctx, label, prompt))
+    Box::pin(run(ctx, label, prompt, agent))
 }
 
-async fn run(ctx: &ToolExecContext<'_>, label: &str, prompt: String) -> ToolOutcome {
+async fn run(
+    ctx: &ToolExecContext<'_>,
+    label: &str,
+    prompt: String,
+    agent: Option<AgentDef>,
+) -> ToolOutcome {
     let conversation = ConversationId::next();
     let provider = ctx.provider.fork();
     // Форк одноразовый: его серверная сессия удаляется и при отмене.
@@ -49,6 +56,7 @@ async fn run(ctx: &ToolExecContext<'_>, label: &str, prompt: String) -> ToolOutc
             "parent": ctx.conversation.0,
             "conversation": conversation.0,
             "label": label,
+            "agent": agent.as_ref().map(|agent| agent.name.as_str()),
             "prompt": prompt,
             "max_steps": max_steps,
         }),
@@ -66,9 +74,11 @@ async fn run(ctx: &ToolExecContext<'_>, label: &str, prompt: String) -> ToolOutc
         max_steps,
         max_tools_per_step: ctx.max_tools_per_step,
         unattended: true,
+        gate: crate::tools::gate::ToolGate::default(),
         tool_output_limit: ctx.tool_output_limit,
         context: ctx.context.clone(),
-    };
+    }
+    .restricted(agent.as_ref(), ctx.gate);
     let turn = crate::app::runtime::run_guarded(
         spec,
         Arc::clone(ctx.tools),
@@ -317,6 +327,7 @@ mod tests {
                 max_steps,
                 max_tools_per_step: 4,
                 unattended: false,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },

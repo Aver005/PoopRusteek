@@ -155,6 +155,7 @@ pub(super) struct ToolExecContext<'turn> {
     pub(super) max_steps: usize,
     pub(super) max_tools_per_step: usize,
     pub(super) unattended: bool,
+    pub(super) gate: &'turn crate::tools::gate::ToolGate,
     pub(super) tool_output_limit: usize,
     pub(super) event_tx: &'turn mpsc::UnboundedSender<AppEvent>,
     /// Суб-агенту `task` — тот же индекс подсказок и та же лестница компакции.
@@ -227,6 +228,9 @@ const UNATTENDED_FOREIGN_CALL: &str = "This call was written in a non-standard f
 async fn execute_tool_call(call: ParsedToolCall, ctx: &ToolExecContext<'_>) -> ToolOutcome {
     if let Some(refusal) = refuse_non_object(&call.name, &call.arguments) {
         return refusal;
+    }
+    if let Some(reason) = ctx.gate.refusal(&call.name) {
+        return ToolOutcome::failed(reason);
     }
     // Чужая разметка не обходит подтверждение и у особых инструментов:
     // `task` и `timer` иначе обошли бы проверку разметки.
@@ -388,18 +392,31 @@ async fn spawn_task(call: &ParsedToolCall, ctx: &ToolExecContext<'_>) -> ToolOut
     if prompt.is_empty() {
         return ToolOutcome::failed("The 'task' tool requires a non-empty 'prompt'.");
     }
+    let agent = match call.arguments["agent"].as_str().map(str::trim) {
+        None | Some("") => None,
+        Some(name) => match ctx.tools.agent(name) {
+            Some(agent) => Some(agent),
+            None => {
+                return ToolOutcome::failed(format!(
+                    "Unknown agent '{name}'. Omit 'agent' for a general sub-agent, or use a name listed in the task tool description."
+                ));
+            }
+        },
+    };
     if background {
         let _ = ctx.event_tx.send(AppEvent::SpawnSubAgent {
             parent: ctx.conversation,
             label: label.clone(),
             prompt,
+            agent,
+            gate: ctx.gate.clone(),
         });
         return ToolOutcome::ok(format!(
             "Started background sub-agent: {label}. Its result will be added to this conversation when it finishes; you are not woken up for it."
         ));
     }
     ctx.emit_tool_started(TASK_TOOL_NAME, &call.arguments);
-    crate::agent::sub_agent::run_task(ctx, &label, prompt).await
+    crate::agent::sub_agent::run_task(ctx, &label, prompt, agent).await
 }
 
 /// Обычный инструмент: аппрув, затем диспетчер (builtin или MCP).
@@ -417,7 +434,9 @@ async fn run_generic_tool(call: ParsedToolCall, ctx: &ToolExecContext<'_>) -> To
     if person && ctx.unattended {
         return ToolOutcome::failed(UNATTENDED_FOREIGN_CALL);
     }
-    if needs_approval && !ask_person(&call, ctx, person).await {
+    // В режиме плана команду видит человек, даже если она в белом списке.
+    let always = person || (ctx.gate.always_ask_shell() && is_shell_tool(&call.name));
+    if (needs_approval || always) && !ask_person(&call, ctx, always).await {
         return ToolOutcome::failed(DENIED_BY_USER);
     }
     ctx.emit_tool_started(&call.name, &call.arguments);

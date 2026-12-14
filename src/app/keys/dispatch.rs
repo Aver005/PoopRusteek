@@ -166,7 +166,9 @@ impl App {
             CommandResult::SpawnAgent(prompt) => {
                 let parent = self.state.conversations.focused_id();
                 let label: String = prompt.chars().take(40).collect();
-                self.spawn_sub_agent(parent, label, prompt).await?;
+                let gate = crate::tools::gate::ToolGate::plan(self.state.focused().plan_mode);
+                self.spawn_sub_agent(parent, label, prompt, None, gate)
+                    .await?;
             }
             CommandResult::OpenAgents => {
                 self.open_agents_picker().await;
@@ -303,6 +305,12 @@ impl App {
                 if !query.is_empty() {
                     self.spawn_history_search(query);
                 }
+            }
+            CommandResult::SendPrompt { display, prompt } => {
+                let focused = self.state.conversations.focused_id();
+                let named = std::mem::take(&mut self.state.attached_files);
+                self.send_user_text_as(focused, prompt, Some(display), Vec::new(), named)
+                    .await?;
             }
         }
         Ok(false)

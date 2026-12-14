@@ -152,6 +152,10 @@ fn left_segments(state: &AppState, config: &Config, work_shown: bool, home: bool
             format!(" \u{00B7} chats {chats}"),
         ));
     }
+    // Режим чата, а не работа: виден и при панели, и при доке.
+    if state.focused().plan_mode {
+        left.push(Segment::new(1, Tone::Warning, " \u{00B7} plan".to_string()));
+    }
     if !work_shown {
         if state.background.total > 0 {
             left.push(Segment::new(
@@ -431,6 +435,18 @@ mod tests {
                 line(&parts).contains('3'),
                 "width {width}: the error count is protected"
             );
+        }
+    }
+
+    /// Смоук-тест 2026-12-14: при открытой панели признак пропадал совсем.
+    #[test]
+    fn plan_mode_stays_in_the_footer_even_with_the_panel_open() {
+        let config = Config::default();
+        let mut state = state();
+        state.focused_mut().plan_mode = true;
+        for work_shown in [false, true] {
+            let parts = footer_parts(&state, &config, 120, work_shown);
+            assert!(line(&parts).contains("plan"), "work_shown {work_shown}");
         }
     }
 

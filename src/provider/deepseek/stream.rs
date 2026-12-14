@@ -68,6 +68,7 @@ impl DeepseekProvider {
     /// Обычные заголовки плюс решённый PoW для запроса на `url`.
     pub(super) async fn pow_headers(&self, url: &str) -> AppResult<reqwest::header::HeaderMap> {
         let mut headers = self.auth_headers()?;
+        self.hif.insert(&self.client, &mut headers).await;
         let pow_b64 = self.solve_pow_challenge(pow_target_path(url)).await?;
         headers.insert(
             "x-ds-pow-response",

@@ -102,6 +102,8 @@ pub struct Conversation {
     /// `/compact <n>` for this chat only. `None` falls back to
     /// `[context] compact_mode`.
     pub compact_mode: Option<u8>,
+    /// Режим плана: ход только читает и предлагает, `write`/`edit` запрещены.
+    pub plan_mode: bool,
     /// Rung 3 in flight: how many messages the compaction task snapshotted.
     /// `None` when idle — set for the whole run, cleared on every exit path.
     pub compacting: Option<usize>,
@@ -143,6 +145,7 @@ impl Conversation {
             broken: false,
             context_used: 0,
             compact_mode: None,
+            plan_mode: false,
             compacting: None,
             deferred: Vec::new(),
             fenced: false,

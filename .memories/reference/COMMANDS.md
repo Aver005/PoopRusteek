@@ -35,7 +35,7 @@
 `Detached` is how blocking work (keyring, files) leaves the event loop: the
 closure runs on `spawn_blocking` and its text comes back as an event.
 
-## FULL COMMAND LIST (59 distinct commands + 2 `/cwd` aliases + `/sessions` = 62 registered names)
+## FULL COMMAND LIST (60 distinct commands + 2 `/cwd` aliases + `/sessions` = 63 registered names, plus user commands from `.md`)
 
 | Command | Aliases | Args | What it does | File |
 |---------|---------|------|--------------|------|
@@ -43,6 +43,7 @@ closure runs on `spawn_blocking` and its text comes back as an event.
 | `/routes` | — | — | The same screen focused on route chains. `←`/`→` switch route, `K`/`J` move a step, `x` removes one | `defs/routes.rs` |
 | `/roles` | — | — | The same screen focused on roles (`main`, `title`, `summary`, `evaluator`). `←`/`→` cycles the route a role uses | `defs/roles.rs` |
 | `/pin` | — | `<account>[/model]\|off` | Keep this chat on one account (a `Fixed` binding) without changing the global route; the footer shows `pinned <name>` | `defs/pin.rs` |
+| `/plan` | — | `[on\|off]` | Plan mode for the focused chat (`Conversation::plan_mode`): `ToolGate` refuses `write`/`edit`, shell commands ask past the whitelist, the system prompt gets a plan note. Bare toggles. Footer shows `plan` | `defs/plan.rs` |
 | `/usage` | — | — | Table for the last 24 hours per account: calls, failures, fallbacks, tokens, cache share; estimates are marked `~` | `defs/usage.rs` |
 | `/secrets` | — | `[list\|set <name>\|rm <name>\|bind <ref> <host>]` | Secret names and state (never values). `set` without a value opens a masked input; `bind` trusts a reference for a project account's host. The same operations exist as `pooprusteek secrets …` | `defs/secrets.rs` |
 | `/doctor` | — | — | Config layers and origins, which secrets resolve, what the project layer holds back, `GatewayConfig::validate()` problems, file modes | `defs/doctor.rs` |

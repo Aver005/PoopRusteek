@@ -69,6 +69,19 @@ impl App {
         chips: Vec<FileChip>,
         named: Vec<AttachedFile>,
     ) -> AppResult<()> {
+        self.send_user_text_as(conversation, input, None, chips, named)
+            .await
+    }
+
+    /// То же, но в ленте человек видит `display` (набранную команду), а модель — `input`.
+    pub(crate) async fn send_user_text_as(
+        &mut self,
+        conversation: ConversationId,
+        input: String,
+        display: Option<String>,
+        chips: Vec<FileChip>,
+        named: Vec<AttachedFile>,
+    ) -> AppResult<()> {
         let killed = self.state.background.cleanup_turn_of(conversation).await;
         if killed > 0
             && let Some(target) = self.state.conversations.get_mut(conversation)
@@ -99,7 +112,10 @@ impl App {
                     .as_ref()
                     .is_some_and(|provider| provider.accepts_attachment(path))
             };
-            let message = turn_message(&expanded, &input, &chips, named, &workspace, &accepts);
+            let mut message = turn_message(&expanded, &input, &chips, named, &workspace, &accepts);
+            if let Some(display) = display {
+                message.display_content = Some(shown_as(&display, &input, &message));
+            }
             let _ = event_tx.send(super::events::AppEvent::TurnMessageReady {
                 conversation,
                 ticket,
@@ -245,6 +261,18 @@ fn queue_fingerprint(queued: &std::collections::VecDeque<QueuedMessage>) -> u64 
 
 /// Номер фоновой сборки сообщения: ответ отменённой сборки узнаётся по нему.
 static PREPARE_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Подпись в ленте: `display` вместо набранного, сводка файлов `/attach` остаётся.
+fn shown_as(display: &str, typed: &str, message: &crate::provider::ChatMessage) -> String {
+    match message
+        .display_content
+        .as_deref()
+        .and_then(|shown| shown.strip_prefix(typed))
+    {
+        Some(summary) => format!("{display}{summary}"),
+        None => display.to_string(),
+    }
+}
 
 /// Сообщение для модели: текст, чипы и `@файл` из текста, файлы `/attach`.
 /// Чистая функция — вся «память» об окружении приходит аргументами.

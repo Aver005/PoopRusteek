@@ -597,6 +597,17 @@ impl App {
             }
         }
         tools.update_skills(skills.clone());
+        if let Ok(cwd) = std::env::current_dir() {
+            let home = dirs::home_dir();
+            tools.set_agents(crate::custom::agents::discover(&cwd, home.as_deref()));
+        }
+
+        // Как и навыки: несколько мелких файлов читаются при старте, до цикла событий.
+        let mut commands = CommandRegistry::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            let home = dirs::home_dir();
+            commands.register_custom(crate::custom::commands::discover(&cwd, home.as_deref()));
+        }
 
         let has_provider = provider.is_some();
         let provider_window_epoch = Arc::new(AtomicU64::new(0));
@@ -728,7 +739,7 @@ impl App {
             state,
             event_tx,
             event_rx,
-            commands: CommandRegistry::new(),
+            commands,
             mcp,
             tools,
             prompts,
@@ -1046,8 +1057,11 @@ impl App {
                 parent,
                 label,
                 prompt,
+                agent,
+                gate,
             } => {
-                self.spawn_sub_agent(parent, label, prompt).await?;
+                self.spawn_sub_agent(parent, label, prompt, agent, gate)
+                    .await?;
             }
             AppEvent::TurnMessageReady {
                 conversation,
@@ -1401,6 +1415,7 @@ impl App {
             return Ok(());
         };
         let session_id = target.session_id.clone();
+        let gate = crate::tools::gate::ToolGate::plan(target.plan_mode);
         let messages: Vec<ChatMessage> = target
             .messages
             .iter()
@@ -1420,6 +1435,7 @@ impl App {
             max_steps: self.config.agent.max_steps_per_turn.max(1),
             max_tools_per_step: self.config.agent.max_tools_per_step.max(1),
             unattended: false,
+            gate,
             tool_output_limit: self.config.context.tool_output_limit as usize,
             context: crate::context::ContextSpec::new(
                 &self.config.context,

@@ -8,8 +8,10 @@
 
 use crate::app::conversation::ConversationId;
 use crate::app::events::{AgentEvent, AppEvent};
+use crate::custom::agents::AgentDef;
 use crate::mcp::MCPManager;
 use crate::provider::{ChatMessage, LLMProvider};
+use crate::tools::gate::ToolGate;
 use crate::tools::registry::ToolRegistry;
 use futures::FutureExt;
 use std::panic::AssertUnwindSafe;
@@ -31,6 +33,8 @@ pub struct TurnSpec {
     /// За ходом не следит человек: вопросы, таймеры, вложенные `task` и вызовы
     /// в чужой разметке отклоняются.
     pub unattended: bool,
+    /// Режим плана и список инструментов своего агента.
+    pub gate: crate::tools::gate::ToolGate,
     /// Chars kept per tool result before it enters the history (rung 0 of
     /// the compaction ladder). `0` = uncapped.
     pub tool_output_limit: usize,
@@ -68,9 +72,22 @@ impl TurnSpec {
             max_steps,
             max_tools_per_step: config.agent.max_tools_per_step.max(1),
             unattended: true,
+            gate: crate::tools::gate::ToolGate::default(),
             tool_output_limit: config.context.tool_output_limit as usize,
             context: context.with_output_cap(config.provider.max_tokens),
         }
+    }
+
+    /// Суб-агент наследует запреты родителя; свой агент добавляет роль и список инструментов.
+    pub fn restricted(mut self, agent: Option<&AgentDef>, parent: &ToolGate) -> Self {
+        self.gate = match agent.and_then(|agent| agent.tools.clone()) {
+            Some(only) => parent.with_only(only),
+            None => parent.clone(),
+        };
+        if let Some(agent) = agent {
+            self.system_prompt = agent.apply(&self.system_prompt);
+        }
+        self
     }
 }
 
@@ -199,6 +216,7 @@ mod tests {
             max_steps: 4,
             max_tools_per_step: 4,
             unattended: false,
+            gate: crate::tools::gate::ToolGate::default(),
             tool_output_limit: 0,
             context: crate::context::ContextSpec::default(),
         });

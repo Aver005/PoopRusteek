@@ -1,5 +1,8 @@
 pub mod background;
 pub mod edit;
+pub mod gate;
+pub mod glob;
+pub mod grep;
 pub mod history_search;
 pub mod question;
 pub mod read_file;
@@ -12,6 +15,7 @@ pub mod task;
 pub mod timer;
 pub mod todo;
 pub mod tool_search;
+pub mod web_fetch;
 
 use async_trait::async_trait;
 pub use sensitive::sensitive_shell_reason;

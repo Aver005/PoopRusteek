@@ -1,3 +1,4 @@
+mod announce;
 pub mod continuation;
 mod redact;
 mod repeat_guard;

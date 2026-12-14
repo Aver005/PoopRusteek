@@ -147,7 +147,9 @@ OpenAI-compatible endpoint. Same client, same streaming path, same tool
 parser — fixed replies. That is what makes a *regression gate* possible, and
 it is the only way to reliably reach failure paths the live model produces
 only by accident. `mock-scripts/malformed-then-recovers.toml` drives the
-malformed-tool-call retry path on demand, and
+malformed-tool-call retry path on demand,
+`mock-scripts/announces-then-works.toml` drives an announcement without a tool
+call (scenario `finishes-after-announcing`), and
 `mock-scripts/rung-one-clears-tool-output.toml` drives three large reads that
 push the window past rung 1's trigger — the mock is where the compaction
 ladder can be exercised at all, because DeepSeek keeps its history server-side

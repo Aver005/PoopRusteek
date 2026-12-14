@@ -293,7 +293,8 @@ pub fn summarize_gated(gated: &Table) -> GatedSummary {
     summary
 }
 
-const FORBIDDEN_PROVIDER_KEYS: [&str; 4] = ["token", "base_url", "kind", "client_version"];
+const FORBIDDEN_PROVIDER_KEYS: [&str; 5] =
+    ["token", "base_url", "kind", "client_version", "device_id"];
 const FORBIDDEN_ACCOUNT_KEYS: [&str; 4] = ["api_key", "direct_token", "direct_token_ack", "home"];
 
 /// Причины, по которым проектный слой применять нельзя. Пусто — можно.

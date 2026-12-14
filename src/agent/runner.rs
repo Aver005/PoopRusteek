@@ -39,6 +39,7 @@ pub async fn run_agent_loop(
         max_steps,
         max_tools_per_step,
         unattended,
+        gate,
         tool_output_limit,
         context,
     } = spec;
@@ -47,7 +48,9 @@ pub async fn run_agent_loop(
     let mut compaction = CompactionState::default();
     let mut repeats = RepeatGuard::default();
     let catalog = ToolCatalog::snapshot(&tools, &mcp).await;
-    let native_tools = native_tool_definitions(&provider, &tools, &mcp).await;
+    let native_tools = native_tool_definitions(&provider, &tools, &mcp, &gate).await;
+    // Суб-агент получает исходный промпт и сам добавляет свои ограничения.
+    let model_prompt = gate.decorate(&system_prompt);
 
     inject_semantic_hint(conversation, &semantic, &mut messages).await;
 
@@ -73,6 +76,7 @@ pub async fn run_agent_loop(
         max_steps,
         max_tools_per_step,
         unattended,
+        gate: &gate,
         tool_output_limit,
         event_tx: &event_tx,
         semantic: &semantic,
@@ -87,7 +91,7 @@ pub async fn run_agent_loop(
 
         ctx.emit(AgentEvent::BeginAssistantMessage);
         let request = build_step_request(
-            &system_prompt,
+            &model_prompt,
             &messages,
             &native_tools,
             &model,
@@ -129,7 +133,7 @@ pub async fn run_agent_loop(
 
         let raw = if continuable && native_calls.is_empty() {
             let base = build_step_request(
-                &system_prompt,
+                &model_prompt,
                 &messages,
                 &native_tools,
                 &model,
@@ -515,6 +519,19 @@ fn finish_or_retry(
     end_message(ctx, visible);
     if !visible.is_empty() {
         messages.push(ChatMessage::assistant(visible));
+        // «Создам три файла.» и конец хода: человек увидел бы уверенный ответ и пустую папку.
+        // В режиме плана описать работу и остановиться — и есть правильный конец.
+        if !ctx.gate.plan
+            && let Some(sentence) = crate::agent::announce::announced_work(visible)
+            && retries.take_announce().is_some()
+        {
+            messages.push(ChatMessage::user(&announced_work_feedback(&sentence)));
+            trace.announced_work(&sentence);
+            ctx.emit(AgentEvent::Message(ChatMessage::ui_system(
+                "⚠ The reply announced work without doing it — asking the model to carry on",
+            )));
+            return StepEnd::Retry;
+        }
         return StepEnd::Answer(visible.to_string());
     }
 
@@ -1072,6 +1089,7 @@ async fn native_tool_definitions(
     provider: &Arc<dyn LLMProvider>,
     tools: &ToolRegistry,
     mcp: &tokio::sync::Mutex<MCPManager>,
+    gate: &crate::tools::gate::ToolGate,
 ) -> Vec<ToolDefinition> {
     if !provider.native_tools() {
         return Vec::new();
@@ -1084,6 +1102,7 @@ async fn native_tool_definitions(
         description: full.tool.description,
         parameters: full.tool.input_schema,
     }));
+    definitions.retain(|definition| gate.allows(&definition.name));
     definitions
 }
 
@@ -1116,6 +1135,13 @@ const EMPTY_RESPONSE_FEEDBACK: &str = "Your last reply was completely empty. Ans
 
 /// Вызов не влез в лимит вывода даже с дозапросами.
 const OUTPUT_LIMIT_FEEDBACK: &str = "Your previous reply hit the output length limit in the middle of a tool call, so the call was cut off and NOT executed. Re-send it in smaller pieces: write a large file in several parts (create it with the first part, then add the rest with edits), or split the work into several smaller calls.";
+
+/// Ответ объявил работу и не сделал её. Роль `User`: системный хвост звучит слишком слабо.
+fn announced_work_feedback(sentence: &str) -> String {
+    format!(
+        "[automatic check, not a message from the user] Your reply ended by announcing work (\"{sentence}\") without calling a tool, so nothing was done and the turn would end here. If that work is part of the request, do it now: call the tools in this reply. If you are actually finished, or you need something from the user first, give your final answer again in full."
+    )
+}
 
 /// Correction message handed back to the model after it emitted a `<tool_use>`
 /// block that couldn't be parsed. Names each concrete problem and restates the
@@ -1201,6 +1227,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: false,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },
@@ -1273,6 +1300,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: false,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },
@@ -1322,6 +1350,35 @@ mod tests {
             done.expect("turn should finish").text,
             "Here is the answer."
         );
+    }
+
+    /// BUGS «Announcing work ends the turn»: «Создам три файла.» над пустой папкой.
+    #[tokio::test]
+    async fn an_announcement_gets_one_reminder_before_the_turn_ends() {
+        let fake = Arc::new(FakeProvider::with_responses(vec![
+            "Директория пуста. Создам три файла.".to_string(),
+            "Готово: файлы созданы.".to_string(),
+        ]));
+        let provider: Arc<dyn LLMProvider> = fake.clone();
+        let (done, error) = drive_turn(provider, 6).await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(done.expect("turn ends").text, "Готово: файлы созданы.");
+        let second = fake.request(1).expect("the reminder is a second request");
+        let reminder = &second.last().expect("history").content;
+        assert!(reminder.contains("Создам три файла"), "{reminder}");
+    }
+
+    #[tokio::test]
+    async fn a_second_announcement_in_a_row_is_taken_as_the_answer() {
+        let fake = Arc::new(FakeProvider::with_responses(vec![
+            "Создам файл.".to_string(),
+            "Создам файл.".to_string(),
+            "never asked".to_string(),
+        ]));
+        let provider: Arc<dyn LLMProvider> = fake.clone();
+        let (done, _) = drive_turn(provider, 6).await;
+        assert_eq!(done.expect("turn ends").text, "Создам файл.");
+        assert!(fake.request(2).is_none(), "one reminder, not a loop");
     }
 
     /// Ход, который уже сделал работу, не имеет права отчитываться «ничего не
@@ -1469,6 +1526,7 @@ mod tests {
             max_steps: 16,
             max_tools_per_step: 4,
             unattended: false,
+            gate: crate::tools::gate::ToolGate::default(),
             tool_output_limit: 0,
             context,
         })
@@ -1522,6 +1580,7 @@ mod tests {
                 max_steps,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },
@@ -1645,6 +1704,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },
@@ -1700,6 +1760,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },
@@ -1766,6 +1827,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },
@@ -1817,6 +1879,7 @@ mod tests {
                     max_steps: 2,
                     max_tools_per_step: 4,
                     unattended: true,
+                    gate: crate::tools::gate::ToolGate::default(),
                     tool_output_limit: 0,
                     context: crate::context::ContextSpec::default(),
                 },
@@ -1860,6 +1923,7 @@ mod tests {
             max_steps: 4,
             max_tools_per_step: 4,
             unattended: true,
+            gate: crate::tools::gate::ToolGate::default(),
             tool_output_limit: 0,
             context: crate::context::ContextSpec::default(),
         })
@@ -1931,6 +1995,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },
@@ -2015,6 +2080,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 500,
                 context: crate::context::ContextSpec::default(),
             },
@@ -2090,6 +2156,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 500,
                 context: crate::context::ContextSpec::default(),
             },
@@ -2141,6 +2208,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 500,
                 context: crate::context::ContextSpec::default(),
             },
@@ -2223,6 +2291,7 @@ mod tests {
                 max_steps: 5,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2305,6 +2374,7 @@ mod tests {
                 max_steps: 5,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2383,6 +2453,7 @@ mod tests {
                 max_steps: 5,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2463,6 +2534,7 @@ mod tests {
                 max_steps: 1,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2571,6 +2643,7 @@ mod tests {
                 max_steps: 1,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2650,6 +2723,7 @@ mod tests {
                 max_steps: 1,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2733,6 +2807,7 @@ mod tests {
                 max_steps: 1,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2822,6 +2897,7 @@ mod tests {
                 max_steps: 5,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2885,6 +2961,7 @@ mod tests {
                 max_steps: 1,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -2938,6 +3015,7 @@ mod tests {
                 max_steps: 1,
                 max_tools_per_step: 4,
                 unattended: true,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec {
                     auto_compact: true,
@@ -3109,6 +3187,7 @@ mod tests {
                 max_steps: 4,
                 max_tools_per_step: 4,
                 unattended,
+                gate: crate::tools::gate::ToolGate::default(),
                 tool_output_limit: 0,
                 context: crate::context::ContextSpec::default(),
             },

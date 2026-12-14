@@ -1,0 +1,21 @@
+# Ответ «Создам файл.» без вызова — форма бага «Announcing work ends the turn».
+# Живая модель даёт её редко (1 из 28 в 2026-08, 0 из 6 в 2026-12), поэтому скрипт.
+
+# Ответ 1: объявление и конец ответа. Цикл должен напомнить, а не закончить ход.
+[[reply]]
+content = "The directory is empty. I'll create the todo file now."
+
+# Ответ 2: после напоминания — сама работа.
+[[reply]]
+content = """
+<tool_use>
+<name>write</name>
+<arguments>
+{"path": "todo.txt", "content": "buy milk\\n"}
+</arguments>
+</tool_use>
+"""
+
+# Ответ 3+: итог.
+[[reply]]
+content = "Done: todo.txt is written."

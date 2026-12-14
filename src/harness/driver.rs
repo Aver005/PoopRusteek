@@ -736,6 +736,10 @@ async fn assemble(
         }
     }
     tools.update_skills(skills.clone());
+    if let Ok(cwd) = std::env::current_dir() {
+        let home = dirs::home_dir();
+        tools.set_agents(crate::custom::agents::discover(&cwd, home.as_deref()));
+    }
 
     // `Off` already cleared `config.semantic.enabled`, and `start` spawns no
     // init in that case — one construction path for all three modes.
@@ -1143,6 +1147,7 @@ async fn drive(
             max_steps: config.agent.max_steps_per_turn.max(1),
             max_tools_per_step: config.agent.max_tools_per_step.max(1),
             unattended: false,
+            gate: crate::tools::gate::ToolGate::default(),
             tool_output_limit: config.context.tool_output_limit as usize,
             context: crate::context::ContextSpec::new(&config.context, provider_window, &run_id)
                 .with_output_cap(config.provider.max_tokens),
@@ -1256,7 +1261,13 @@ async fn drive(
                             record_question(&request, answered.answer.clone());
                             verdict.answered.push(answered);
                         }
-                        AppEvent::SpawnSubAgent { parent, label, prompt } => {
+                        AppEvent::SpawnSubAgent {
+                            parent,
+                            label,
+                            prompt,
+                            agent,
+                            gate,
+                        } => {
                             verdict.sub_agents += 1;
                             let id = ConversationId::next();
                             debug_log::log_json(
@@ -1280,7 +1291,8 @@ async fn drive(
                                 &harness.system_prompt,
                                 config,
                                 crate::context::ContextSpec::new(&config.context, provider_window, &run_id),
-                            )));
+                            )
+                            .restricted(agent.as_ref(), &gate)));
                         }
                         AppEvent::ContextWindowLearned(window) => {
                             provider_window = window;

@@ -1,6 +1,22 @@
 # BUGS
 > Known defects, sorted by impact. Update on discovery/fix.
 
+## OPEN 2026-12-14 — повтор после лимита DeepSeek: `invalid message id (biz_code 26)`
+
+- `[FIXED, живьём не проверено]` HIGH — 5 из 31 живых прогонов 2026-12-14 падали
+  так. Поток DeepSeek начинается с события `parent`, и `read_reply` сразу
+  отмечает его id родителем (и промпт доставленным) — чтобы обрыв не терял
+  ветку. Лимит в потоке до первого текста даёт `RateLimited`, повтор шёл с id
+  отклонённого ответа (трасса: `parent_message_id` 2 → 4). Теперь
+  `stream_completion_once` снимает `retry_point` после `send_request` и на
+  `RateLimited` делает `rewind_to` (запись `completion.*.rewound`). Лимит во время
+  дописывания ответа (`send_continue`) отдаётся как `Provider`: повтор всего
+  запроса задвоил бы показанный текст. Тесты
+  `a_rate_limit_retry_starts_from_where_the_request_left`,
+  `a_rewind_never_touches_a_different_session`. Живая проверка сорвалась:
+  токен истёк (`INVALID_TOKEN` на всех 16 прогонах). `→ src/provider/deepseek/mod.rs`,
+  `src/provider/deepseek/session.rs`
+
 ## OPEN 2026-12-09 — длинный ход на локальной модели
 
 - `[FIXED 2026-12-14]` **один длинный автономный ход не сжимался.** Старые шаги
@@ -658,6 +674,18 @@ measure is whether the system prompt can remove the behaviour ("never end a
 turn by announcing work you have not done"). A loop-side nudge on
 announcement-shaped endings is the fallback, and needs the harness to show it
 does not cost anything elsewhere.
+
+`[MITIGATED 2026-12-14]` Взята страховка в цикле: промпт на такой редкости не
+измерить (1 из 28 в 2026-08, 1 из 39 концов хода в сессиях владельца, 0 из 6
+сейчас). `agent::announce::announced_work` ловит последнюю фразу с действием от
+первого лица (RU/EN) в коротком ответе или «Создам файлы:» перед блоком кода;
+`finish_or_retry` один раз напоминает (`RetryBudget::take_announce`, запись
+`agent.step.announced_work`), второе объявление подряд — ответ. В режиме плана
+выключено. Корпус 111 финальных ответов: 3 настоящих объявления пойманы, ложных
+0. Живьём 20 прогонов пяти сценариев — 0 срабатываний. Регрессия:
+`sandbox/scenarios/mock/finishes-after-announcing.toml` (без страховки падает).
+Остаётся: объявление другой формы (список после двоеточия без блока кода,
+«Осталось добавить …») не ловится. `JOURNAL/2026-12-14-announce.md`.
 
 - `[BUG]` review-2026-08-26 #6: `MCPManager` lock held across network I/O on admin paths (`keys/dispatch.rs`, `keys/mcp.rs` reload/toggle/reconnect/remove) — the same class already fixed for tool dispatch (`dispatch_generic_tool`), but the admin paths never got the short-lock shape. `settle_frame` polls the same mutex every frame, so `View::Mcp` freezes for the duration. `→ src/app/keys/mcp.rs`, `src/app/keys/dispatch.rs`
 - `[BUG]` review-2026-08-26 #7: background agents (`/btw`) run with `auto_approve: true`, bypassing both the approval modal and the persisted `/whitelist` — arbitrary `shell`/`powershell` execute with no prompt. `→ src/app/multichat.rs`

@@ -62,6 +62,15 @@ impl SessionState {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct RetryPoint {
+    session_id: String,
+    parent_message_id: Option<i64>,
+    system_sent_for_session: bool,
+    held_system_prompt: Option<String>,
+    pending_system_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct SessionSnapshot {
     pub(super) session_id: String,
     pub(super) parent_message_id: Option<i64>,
@@ -162,6 +171,31 @@ impl DeepseekProvider {
     /// What this instance's live session has accumulated, in budget tokens.
     pub(super) fn session_tokens_used(&self) -> Option<u32> {
         self.session_state.lock().ok()?.session_tokens
+    }
+
+    /// Ветка до ответа: повтор после лимита должен уйти отсюда же.
+    pub(super) fn retry_point(&self, session_id: &str) -> AppResult<RetryPoint> {
+        let state = self.session()?;
+        Ok(RetryPoint {
+            session_id: session_id.to_string(),
+            parent_message_id: state.parent_message_id,
+            system_sent_for_session: state.system_sent_for_session,
+            held_system_prompt: state.held_system_prompt.clone(),
+            pending_system_prompt: state.pending_system_prompt.clone(),
+        })
+    }
+
+    /// Поток успел отметить id отклонённого ответа родителем, а промпт — доставленным.
+    /// Повтор с такой отметкой DeepSeek отвергает: `invalid message id (biz_code 26)`.
+    pub(super) fn rewind_to(&self, point: &RetryPoint) -> AppResult<()> {
+        let mut state = self.session()?;
+        if state.session_id.as_deref() == Some(point.session_id.as_str()) {
+            state.parent_message_id = point.parent_message_id;
+            state.system_sent_for_session = point.system_sent_for_session;
+            state.held_system_prompt = point.held_system_prompt.clone();
+            state.pending_system_prompt = point.pending_system_prompt.clone();
+        }
+        Ok(())
     }
 
     pub(super) fn mark_session_after_success(

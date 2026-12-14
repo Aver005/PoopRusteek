@@ -210,6 +210,54 @@ pub enum CommandResult {
     ProviderModels(ProviderModelsAction),
     /// `/update` + `/autoupdate` — self-update control.
     Update(UpdateAction),
+    /// Своя команда из markdown: в ленте `display`, модели уходит `prompt`.
+    SendPrompt {
+        display: String,
+        prompt: String,
+    },
+}
+
+/// Своя команда пользователя как обычная: имя и справка берутся из файла.
+struct CustomCommandAdapter {
+    name: String,
+    description: String,
+    usage: String,
+    command: crate::custom::commands::CustomCommand,
+}
+
+impl CustomCommandAdapter {
+    fn new(command: crate::custom::commands::CustomCommand) -> Self {
+        let usage = command
+            .argument_hint
+            .as_ref()
+            .map(|hint| format!("/{} {hint}", command.name))
+            .unwrap_or_default();
+        Self {
+            name: command.name.clone(),
+            description: format!("{} (custom)", command.description),
+            usage,
+            command,
+        }
+    }
+}
+
+impl Command for CustomCommandAdapter {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn description(&self) -> &str {
+        &self.description
+    }
+    fn usage(&self) -> &str {
+        &self.usage
+    }
+    fn execute(&self, args: &str, _state: &mut AppState, _config: &Config) -> CommandResult {
+        let args = args.trim();
+        CommandResult::SendPrompt {
+            display: format!("/{} {args}", self.name).trim_end().to_string(),
+            prompt: self.command.expand(args),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -307,6 +355,7 @@ impl CommandRegistry {
         self.register(Box::new(defs::models::ModelsCommand));
         self.register(Box::new(defs::tools::ToolsCommand));
         self.register(Box::new(defs::instructions::InstructionsCommand));
+        self.register(Box::new(defs::plan::PlanCommand));
         self.register(Box::new(defs::undo::UndoCommand));
         self.register(Box::new(defs::whitelist::WhitelistCommand));
         self.register(Box::new(defs::skills::SkillsCommand));
@@ -367,6 +416,25 @@ impl CommandRegistry {
         self.commands.insert(cmd.name().to_string(), cmd);
     }
 
+    /// Свои команды из файлов; встроенная с тем же именем побеждает.
+    pub fn register_custom(&mut self, commands: Vec<crate::custom::commands::CustomCommand>) {
+        let mut added = false;
+        for command in commands {
+            if self.commands.contains_key(&command.name) {
+                tracing::warn!(name = %command.name, path = %command.path.display(),
+                    "custom command skipped: the name is taken");
+                continue;
+            }
+            self.register(Box::new(CustomCommandAdapter::new(command)));
+            added = true;
+        }
+        if added {
+            // Справка собрана до этого: пересобрать, чтобы в ней были и свои.
+            let help = Box::new(defs::help::HelpCommand::new(self.help_entries()));
+            self.register(help);
+        }
+    }
+
     pub fn execute(&self, input: &str, state: &mut AppState, config: &Config) -> CommandResult {
         let input = input.trim();
         let Some((name, args)) = parse_input(input) else {
@@ -408,6 +476,38 @@ mod tests {
             parse_input("/attach a.txt b.txt"),
             Some(("attach", "a.txt b.txt"))
         );
+    }
+
+    fn custom(name: &str) -> crate::custom::commands::CustomCommand {
+        crate::custom::commands::CustomCommand {
+            name: name.to_string(),
+            description: "my command".to_string(),
+            argument_hint: Some("<file>".to_string()),
+            template: "Review $ARGUMENTS".to_string(),
+            path: std::path::PathBuf::from(format!("{name}.md")),
+        }
+    }
+
+    #[test]
+    fn a_custom_command_never_replaces_a_built_in_one() {
+        let mut registry = CommandRegistry::new();
+        let before = registry.commands.len();
+        registry.register_custom(vec![custom("clear")]);
+        assert_eq!(registry.commands.len(), before);
+        let description = registry.commands["clear"].description();
+        assert!(!description.contains("(custom)"), "{description}");
+    }
+
+    #[test]
+    fn a_custom_command_is_suggested_and_listed_in_help() {
+        let mut registry = CommandRegistry::new();
+        registry.register_custom(vec![custom("review-it")]);
+        let suggestions = registry.suggest("/review-");
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].description, "my command (custom)");
+        assert_eq!(suggestions[0].usage, "/review-it <file>");
+        let help = registry.help_entries();
+        assert!(help.iter().any(|entry| entry.name == "review-it"));
     }
 
     #[test]

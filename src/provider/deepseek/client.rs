@@ -3,9 +3,9 @@
 
 use reqwest::header::{HeaderMap, HeaderValue};
 
-/// Версия веб-клиента chat.deepseek.com на 2026-09-24. От версии зависит и
-/// форма ответов, поэтому её не выдумывают, а снимают из DevTools.
-pub const DEFAULT_CLIENT_VERSION: &str = "2.5.0";
+/// Версия веб-клиента chat.deepseek.com на 2026-12-14 (`clientVersion` в main.js).
+/// От версии зависит и форма ответов, поэтому её не выдумывают, а снимают с сайта.
+pub const DEFAULT_CLIENT_VERSION: &str = "2.10.2";
 /// Порога для веба до авторизации не нашлось (перебор протухшим токеном,
 /// 2026-09-24); у `android` мы стояли ровно на нём (1.8.0).
 const PLATFORM: &str = "web";
@@ -33,12 +33,38 @@ pub(super) fn client_version(configured: Option<&str>) -> HeaderValue {
     })
 }
 
-/// Заголовки клиента, которыми представляется веб DeepSeek.
-pub(super) fn insert_identity(headers: &mut HeaderMap, version: &HeaderValue) {
+/// Id устройства из `[provider] device_id`. Сайт принимает только UUID v4;
+/// чужая форма не уходит в заголовок, чтобы не выглядеть подделкой.
+pub(super) fn device_id(configured: Option<&str>) -> Option<HeaderValue> {
+    let id = configured.map(str::trim).filter(|v| !v.is_empty())?;
+    let uuid_v4 = regex::Regex::new(
+        r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    )
+    .expect("uuid pattern");
+    if !uuid_v4.is_match(id) {
+        tracing::warn!("[provider] device_id is not a UUID v4; not sending it");
+        return None;
+    }
+    HeaderValue::from_str(id).ok()
+}
+
+/// Заголовки клиента, которыми представляется веб DeepSeek. С 2.10 веб шлёт
+/// устройство с каждым запросом к `/api/`, а `x-device-model` у него пустой.
+pub(super) fn insert_identity(
+    headers: &mut HeaderMap,
+    version: &HeaderValue,
+    device: Option<&HeaderValue>,
+) {
     headers.insert("x-client-platform", HeaderValue::from_static(PLATFORM));
     headers.insert("x-client-version", version.clone());
     headers.insert("x-client-bundle-id", HeaderValue::from_static(BUNDLE_ID));
     headers.insert("x-client-locale", HeaderValue::from_static(LOCALE));
+    let offset = chrono::Local::now().offset().local_minus_utc();
+    headers.insert("x-client-timezone-offset", HeaderValue::from(offset));
+    if let Some(device) = device {
+        headers.insert("x-device-id", device.clone());
+        headers.insert("x-device-model", HeaderValue::from_static(""));
+    }
 }
 
 /// Что делать пользователю при известном коде отказа. Сырой `40005` ничего
@@ -49,7 +75,7 @@ pub(super) fn refusal_hint(code: i64) -> Option<&'static str> {
             "DeepSeek raised the minimum client version. Run /update; if that doesn't help, set client_version under [provider] in config.toml to the x-client-version chat.deepseek.com sends (DevTools → Network)",
         ),
         INVALID_TOKEN => Some(
-            "the token is invalid or expired. Log in at chat.deepseek.com again, then /logout and paste the fresh userToken",
+            "the token is invalid or expired. Log in at chat.deepseek.com again, then /logout and paste the fresh userToken; also set device_id under [provider] to deepseek-device-id:chat from the same browser's Local Storage, or DeepSeek signs the session out",
         ),
         _ => None,
     }

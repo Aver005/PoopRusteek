@@ -217,6 +217,9 @@ pub enum AppEvent {
         parent: ConversationId,
         label: String,
         prompt: String,
+        agent: Option<crate::custom::agents::AgentDef>,
+        /// Запреты родителя (режим плана) переходят к фоновому агенту.
+        gate: crate::tools::gate::ToolGate,
     },
 
     /// Оборванная задача хода чата действительно завершилась: всё, что она

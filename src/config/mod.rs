@@ -327,6 +327,10 @@ pub struct ProviderConfig {
     /// порог (`40005`), а новой сборки ещё нет. Пусто — встроенная версия.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<String>,
+    /// `deepseek-device-id:chat` из Local Storage браузера, где взят токен. Без
+    /// него DeepSeek считает запрос входом с чужого устройства и закрывает сессию.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 impl std::fmt::Debug for ProviderConfig {
@@ -339,6 +343,7 @@ impl std::fmt::Debug for ProviderConfig {
             .field("temperature", &self.temperature)
             .field("max_tokens", &self.max_tokens)
             .field("client_version", &self.client_version)
+            .field("device_id", &self.device_id)
             .finish()
     }
 }
@@ -373,6 +378,7 @@ impl Default for ProviderConfig {
             temperature: default_provider_temperature(),
             max_tokens: default_provider_max_tokens(),
             client_version: None,
+            device_id: None,
         }
     }
 }

@@ -121,7 +121,11 @@ composer,footer,segments,chrome}.rs` (new skeleton and activity dock),
 | `src/tools/mod.rs` | `Tool` trait, `ToolDefinition`, `ToolResult`, interactive/persistent heuristics | ~85 |
 | `src/tools/registry.rs` | `ToolRegistry` — register/resolve/execute, skill injection; tool registration now platform-gated (PowerShell only on Windows) | — |
 | `src/tools/shell.rs` | Unified shell tool (replaces the old separate `bash.rs`/`powershell.rs`) — fg/bg/interactive, foreground path now has a 300s timeout + 1MiB output cap + kill_on_drop + tree-kill; owns `FOREGROUND_CHILD_PID` writes | ~570 |
-| `src/tools/task.rs` | `task` tool definition — model-invoked sub-agent spawn (fg/bg) | — |
+| `src/tools/task.rs` | `task` tool definition — model-invoked sub-agent spawn (fg/bg); `agent` enum from custom agents | — |
+| `src/tools/gate.rs` | `ToolGate` — per-turn tool limits: plan mode, a custom agent's tool list | — |
+| `src/tools/grep.rs`, `glob.rs` | content search and path-mask search over a .gitignore-aware walk | — |
+| `src/tools/web_fetch.rs` | fetch a URL, HTML → markdown, paged by `offset` | — |
+| `src/custom/` | user `.md` extensions: `frontmatter.rs` (shared header parser), `commands.rs` (slash commands), `agents.rs` (sub-agent roles) | — |
 | `src/tools/question.rs` | question tool (special-cased in agent loop) | — |
 | `src/tools/background/` | Background + PTY process registry, now a directory: `mod.rs` (re-exports), `registry.rs` (`shutdown_all` and friends), `spawn.rs` (output reader loop — UTF-8-lossy-safe, cp866 prefix fix), `types.rs` (`BackgroundHandle`, async `force_kill_pid` — Unix process-group kill, one-shot overflow marker) | ~900 total |
 | `src/tools/shell_control.rs` | `shell_output/kill/list/input` tools; key→escape mapping | ~280 |

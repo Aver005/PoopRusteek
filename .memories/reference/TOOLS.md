@@ -9,7 +9,12 @@
 - **`ToolResult`** (`tools/mod.rs:19`): `content: String, is_error: bool`. Helpers `::success()`, `::error()`.
 - **`ToolRegistry`** (`tools/registry.rs:6`): `Mutex<HashMap<String, Arc<dyn Tool>>>` + optional skill tool. API: `register`, `get`, `definitions()`, `execute(name,args)` (returns "Unknown tool" error if missing), `update_skills()`.
 
-### Built-in tools (13 default + `skill` dynamic) — `registry.rs:register_default_tools`
+### Built-in tools (16 default + `skill` dynamic) — `registry.rs:register_default_tools`
+
+2026-12-14: + `grep`, `glob` (no approval), `web_fetch` (asks). Per-turn limits —
+`tools/gate.rs` `ToolGate` (plan mode, a custom agent's tool list), checked in
+`tools_step::execute_tool_call`. `task` takes `agent=<name>` from `custom/agents.rs`.
+Details: `JOURNAL/2026-12-14-gap-tools.md`.
 `bash` · `powershell` · `question` · `task` · `timer` · `shell_output` · `shell_kill` · `shell_list` · `shell_input` · `read_file` · `edit` · `write` · `todo` (+ `skill` via `update_skills`, `tool_search`/`history_search` via `register_semantic_tools`).
 
 | Tool | Args | Returns | Notes |

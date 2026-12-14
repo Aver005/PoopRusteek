@@ -11,6 +11,9 @@ pub const MAX_EMPTY_RESPONSE_RETRIES: u32 = 2;
 /// второй такой же ответ — пример, а не вызов.
 const MAX_UNPARSED_MARKUP_RETRIES: u32 = 1;
 
+/// Ответ объявил работу вместо неё: одно напоминание, второе такое же — ответ.
+const MAX_ANNOUNCE_RETRIES: u32 = 1;
+
 /// Счётчики повторов одного хода. Оба цикла (главный и суб-агентский) вели
 /// их вручную, каждый со своей границей.
 #[derive(Debug, Default)]
@@ -18,6 +21,7 @@ pub struct RetryBudget {
     malformed: u32,
     empty: u32,
     residue: u32,
+    announce: u32,
 }
 
 impl RetryBudget {
@@ -35,6 +39,11 @@ impl RetryBudget {
     /// То же для разметки, которую не взял ни один формат.
     pub fn take_residue(&mut self) -> Option<u32> {
         Self::take(&mut self.residue, MAX_UNPARSED_MARKUP_RETRIES)
+    }
+
+    /// То же для ответа, который только объявил работу.
+    pub fn take_announce(&mut self) -> Option<u32> {
+        Self::take(&mut self.announce, MAX_ANNOUNCE_RETRIES)
     }
 
     /// Шаг выполнил вызовы — счёт «подряд» начинается заново. Без сброса

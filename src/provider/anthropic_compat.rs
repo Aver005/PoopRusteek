@@ -29,8 +29,7 @@ use std::collections::BTreeMap;
 /// never reach a model.
 ///
 /// Промптовый путь (нет объявленных инструментов и нет нативных вызовов в
-/// истории) остаётся байт-в-байт как раньше — иначе сломаются провайдеры,
-/// у которых `tools = "prompt"`.
+/// истории) склеивает ходы текстом; блоками там только `system` и последнее сообщение.
 pub fn request_to_anthropic(request: &CompletionRequest) -> Value {
     let has_native_history = request.messages.iter().any(|m| !m.tool_calls.is_empty());
     if request.tools.is_empty() && !has_native_history {
@@ -50,8 +49,15 @@ pub fn request_to_anthropic(request: &CompletionRequest) -> Value {
             "stream": request.stream,
         });
         if !system_parts.is_empty() {
-            body["system"] = json!(system_parts.join("\n\n"));
+            body["system"] = json!([{ "type": "text", "text": system_parts.join("\n\n") }]);
         }
+        // Последнее сообщение — блоком: на нём скользящая точка кэша.
+        if let Some(last) = body["messages"].as_array_mut().and_then(|m| m.last_mut())
+            && let Some(text) = last["content"].as_str().map(str::to_string)
+        {
+            last["content"] = json!([{ "type": "text", "text": text }]);
+        }
+        mark_cache_points(&mut body);
         return body;
     }
 
@@ -68,7 +74,8 @@ pub fn request_to_anthropic(request: &CompletionRequest) -> Value {
         "stream": request.stream,
     });
     if !system_parts.is_empty() {
-        body["system"] = json!(system_parts.join("\n\n"));
+        // Массив блоков: `cache_control` у системного промпта ставится на блок.
+        body["system"] = json!([{ "type": "text", "text": system_parts.join("\n\n") }]);
     }
     if !request.tools.is_empty() {
         // Messages API: {name, description, input_schema} — схема как есть.
@@ -84,7 +91,31 @@ pub fn request_to_anthropic(request: &CompletionRequest) -> Value {
                 .collect::<Vec<_>>()
         );
     }
+    mark_cache_points(&mut body);
     body
+}
+
+/// Точки кэша на нативном пути: последний инструмент, конец системного
+/// промпта и последний блок последнего сообщения (скользящая) — три из
+/// четырёх допустимых. Префикс идёт `tools → system → messages`.
+fn mark_cache_points(body: &mut Value) {
+    fn tail(value: &mut Value) -> Option<&mut Value> {
+        value.as_array_mut().and_then(|items| items.last_mut())
+    }
+    let mark = json!({ "type": "ephemeral" });
+    for key in ["tools", "system"] {
+        if let Some(item) = body.get_mut(key).and_then(tail) {
+            item["cache_control"] = mark.clone();
+        }
+    }
+    let last_block = body
+        .get_mut("messages")
+        .and_then(tail)
+        .and_then(|message| message.get_mut("content"))
+        .and_then(tail);
+    if let Some(block) = last_block {
+        block["cache_control"] = mark;
+    }
 }
 
 /// Тот же merge/opener алгоритм, что и `merge_alternating_turns`, но блоки
@@ -573,7 +604,7 @@ mod tests {
         };
         let body = request_to_anthropic(&request);
 
-        assert_eq!(body["system"], "be terse\n\nanswer in Russian");
+        assert_eq!(body["system"][0]["text"], "be terse\n\nanswer in Russian");
         assert_eq!(body["max_tokens"], 256);
         let messages = body["messages"].as_array().unwrap();
         // user + tool merged into one user turn, then assistant.
@@ -619,7 +650,7 @@ mod tests {
             stream: false,
         };
         let body = request_to_anthropic(&request);
-        assert_eq!(body["system"], "SYS");
+        assert_eq!(body["system"][0]["text"], "SYS");
         let messages = body["messages"].to_string();
         assert!(messages.contains("[Note]\\nturn failed"), "{messages}");
     }
@@ -638,7 +669,7 @@ mod tests {
         };
         let body = request_to_anthropic(&request);
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
-        assert_eq!(body["messages"][0]["content"], "real");
+        assert_eq!(body["messages"][0]["content"][0]["text"], "real");
     }
 
     #[test]
@@ -821,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn no_tools_and_no_native_history_is_byte_identical_to_prompt_path() {
+    fn no_tools_and_no_native_history_keeps_the_merged_text_turns() {
         let request = CompletionRequest {
             messages: vec![ChatMessage::user("hi"), ChatMessage::assistant("ok")],
             tools: Vec::new(),
@@ -846,7 +877,144 @@ mod tests {
         if !system_parts.is_empty() {
             legacy["system"] = json!(system_parts.join("\n\n"));
         }
+        let last = legacy["messages"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        last["content"] = json!([{
+            "type": "text",
+            "text": last["content"],
+            "cache_control": { "type": "ephemeral" },
+        }]);
         assert_eq!(native, legacy);
+    }
+
+    fn native_request(
+        messages: Vec<ChatMessage>,
+        tools: Vec<crate::tools::ToolDefinition>,
+    ) -> Value {
+        request_to_anthropic(&CompletionRequest {
+            messages,
+            tools,
+            model: "claude-x".to_string(),
+            temperature: 0.0,
+            max_tokens: 16,
+            stream: false,
+        })
+    }
+
+    fn count_cache_marks(value: &Value) -> usize {
+        match value {
+            Value::Object(map) => {
+                usize::from(map.contains_key("cache_control"))
+                    + map.values().map(count_cache_marks).sum::<usize>()
+            }
+            Value::Array(items) => items.iter().map(count_cache_marks).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn native_request_marks_tools_system_and_last_block_for_caching() {
+        let mut assistant = ChatMessage::assistant("checking");
+        assistant.tool_calls = vec![ToolCall {
+            id: "toolu_1".to_string(),
+            name: "a".to_string(),
+            arguments: json!({}),
+            provider_state: None,
+        }];
+        let body = native_request(
+            vec![
+                ChatMessage::system("SYS"),
+                ChatMessage::user("go"),
+                assistant,
+                ChatMessage::tool("toolu_1", "done"),
+            ],
+            vec![tool_def("a"), tool_def("b")],
+        );
+        let ephemeral = json!({"type": "ephemeral"});
+
+        assert_eq!(body["system"][0]["text"], "SYS");
+        assert_eq!(body["system"][0]["cache_control"], ephemeral);
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"], ephemeral);
+        let messages = body["messages"].as_array().unwrap();
+        let first = messages[0]["content"].as_array().unwrap();
+        assert!(first[0].get("cache_control").is_none());
+        let last = messages[2]["content"].as_array().unwrap();
+        assert_eq!(last[0]["type"], "tool_result");
+        assert_eq!(last[0]["cache_control"], ephemeral);
+        assert_eq!(count_cache_marks(&body), 3);
+    }
+
+    #[test]
+    fn request_without_tools_keeps_no_cache_mark_on_tools() {
+        let mut assistant = ChatMessage::assistant("earlier");
+        assistant.tool_calls = vec![ToolCall {
+            id: "toolu_1".to_string(),
+            name: "a".to_string(),
+            arguments: json!({}),
+            provider_state: None,
+        }];
+        let body = native_request(
+            vec![
+                ChatMessage::system("SYS"),
+                ChatMessage::user("go"),
+                assistant,
+                ChatMessage::tool("toolu_1", "done"),
+            ],
+            Vec::new(),
+        );
+        assert!(body.get("tools").is_none());
+        assert_eq!(count_cache_marks(&body), 2);
+    }
+
+    #[test]
+    fn cache_marks_never_exceed_the_api_limit_of_four() {
+        let tools: Vec<_> = (0..12).map(|i| tool_def(&format!("t{i}"))).collect();
+        let mut messages = vec![ChatMessage::system("SYS")];
+        for i in 0..30 {
+            messages.push(ChatMessage::user(&format!("q{i}")));
+            messages.push(ChatMessage::assistant(&format!("a{i}")));
+        }
+        messages.push(ChatMessage::user("last"));
+        let body = native_request(messages, tools);
+        let marks = count_cache_marks(&body);
+        assert!((1..=4).contains(&marks), "{marks}");
+    }
+
+    #[test]
+    fn the_prompt_path_caches_the_system_prompt_and_the_last_turn() {
+        let body = native_request(
+            vec![
+                ChatMessage::system("SYS"),
+                ChatMessage::user("hi"),
+                ChatMessage::assistant("ok"),
+                ChatMessage::user("next"),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(count_cache_marks(&body), 2);
+        assert_eq!(body["system"][0]["text"], "SYS");
+        assert_eq!(body["messages"][0]["content"], "hi");
+        assert_eq!(body["messages"][2]["content"][0]["text"], "next");
+    }
+
+    #[test]
+    fn usage_with_cache_fields_sums_into_prompt_tokens() {
+        let usage = AnthropicUsage {
+            input_tokens: Some(5),
+            output_tokens: Some(7),
+            cache_read_input_tokens: Some(1000),
+            cache_creation_input_tokens: Some(200),
+            ..AnthropicUsage::default()
+        }
+        .to_usage();
+        assert_eq!(usage.prompt_tokens, 1205);
+        assert_eq!(usage.total_tokens, 1212);
+        assert_eq!(usage.cache_read_tokens, Some(1000));
+        assert_eq!(usage.cache_write_tokens, Some(200));
     }
 
     #[test]

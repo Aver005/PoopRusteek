@@ -199,6 +199,13 @@ impl StepTrace {
         );
     }
 
+    pub fn announced_work(&self, sentence: &str) {
+        debug_log::log(
+            "agent.step.announced_work",
+            format!("{} sentence={sentence}", self.head()),
+        );
+    }
+
     pub fn empty_assistant(&self) {
         debug_log::log(
             "agent.step.empty_assistant",

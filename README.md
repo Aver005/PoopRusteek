@@ -54,7 +54,7 @@ OpenAI- and Anthropic-compatible clients from the same pool.
 | 🗂️ **Parallel chats** | Every chat owns a forked provider session and its own agent task. `/new`, `/chats`, <kbd>Tab</kbd> to switch, `/btw` for a side question. |
 | 🧠 **Local RAG** | e5-small ONNX embeddings + stemmed TF-IDF + RRF over skills, MCP tools and your saved sessions. Offline after a one-time ~120 MB download. |
 | 🔀 **Accounts and routes** | DeepSeek web, OpenAI, Anthropic, Gemini, local OpenAI-compatible servers, Claude Code and OpenCode CLIs. Ordered fallback, limits, roles. |
-| 🤖 **Sub-agents and GOAL** | `task` tool and `/agent` for isolated sub-tasks; `/goal` runs a worker and an evaluator until the goal is met. |
+| 🤖 **Sub-agents and GOAL** | `task` tool and `/agent` for isolated sub-tasks, your own agents and commands from Markdown files, `/plan` for read-only planning; `/goal` runs a worker and an evaluator until the goal is met. |
 | 📉 **Context ladder** | Old tool bodies are cleared, a server session is re-seeded, old steps of a long turn are folded into a summary. |
 | 🔌 **MCP and skills** | stdio / HTTP / SSE, 8 config sources, OAuth with PKCE, tokens in the OS keyring. `SKILL.md` skills from a dozen agent directories. |
 | 🔐 **Secrets** | Keys live in the OS keyring; config files hold references (`keyring:`, `env:`, `cmd:`, `file:`). |
@@ -292,6 +292,18 @@ A sub-agent runs in the foreground by default (only its conclusion comes back
 into your turn) or detached with `background: true`. Its tools ask for approval
 the same way the parent's do. `/agents` lists them and stops them.
 
+**Your own agents** are Markdown files in `.pooprusteek/agents/`,
+`.claude/agents/` or `.opencode/agent/` (in the project or in your home
+folder; the project copy wins). The header gives `name`, `description` and an
+optional `tools` list — Claude Code names such as `Read, Grep, Bash` are
+understood — and the body is the agent's role. The model picks one with
+`task agent=<name>`; any other tool is refused to it.
+
+**Plan mode** (`/plan`) lets the agent read and propose but not change:
+`write` and `edit` are refused, every shell command asks even if it is
+whitelisted, and the footer shows `plan`. Sub-agents inherit it. `/plan` again
+switches it off.
+
 `/goal` arms a two-agent loop: a worker pursues the goal, a separate evaluator
 judges whether it is met and returns concrete fixes until it passes. Sessions
 are swapped after repeated failures to get out of dead ends.
@@ -299,13 +311,15 @@ are swapped after repeated failures to get out of dead ends.
 ### 🛠️ Tools, 🔌 MCP and 🧩 skills
 
 <details>
-<summary><b>Built-in tools (16)</b></summary>
+<summary><b>Built-in tools (19)</b></summary>
 
 | Tool | Purpose |
 |---|---|
 | `bash` / `powershell` | Shell commands: foreground, background, interactive PTY |
 | `shell_output` · `shell_input` · `shell_list` · `shell_kill` | Talk to background and interactive processes |
 | `read_file` · `edit` · `write` | Files; every edit is checkpointed for `/undo` |
+| `grep` · `glob` | Search file contents by regex and paths by mask; respect `.gitignore`, never ask for approval |
+| `web_fetch` | Fetch a URL; HTML comes back as Markdown, long pages in parts. No web search |
 | `todo` · `timer` · `question` | Plan tracking, delayed wake-ups, asking you |
 | `task` | Sub-agent |
 | `skill` · `tool_search` · `history_search` | Semantic lookups over skills, MCP tools and past sessions |
@@ -326,6 +340,11 @@ Bash (`bash.exe` on PATH outside system folders, or the one next to `git.exe`).
   `.claude/skills/`, `~/.agents/skills/` and the Cursor, Windsurf, Cline and
   Codex directories. `/skills` pins one into the system prompt, or the matcher
   suggests it per prompt.
+- **Your own commands** are Markdown files in `.pooprusteek/commands/`,
+  `.claude/commands/` or `.opencode/command/` (project or home). `review.md`
+  becomes `/review`; `$ARGUMENTS` and `$1`…`$9` take what you type after it,
+  and the expanded text goes to the model as your message. Built-in commands
+  always win a name clash.
 
 ### 💅 Terminal UX
 
@@ -403,6 +422,7 @@ navigation.
 |---|---|
 | `/agent <task>` · `/agents` | Launch a sub-agent · list and stop agents |
 | `/goal` | Toggle the worker / evaluator loop |
+| `/plan [on\|off]` | Plan mode: read and propose, no `write`/`edit` |
 | `/jobs [list\|kill <id>\|prune]` · `/ps` | Background jobs |
 | `/tools` · `/whitelist` | List tools · approval rules |
 | `/undo` | Revert the last file edit |
@@ -711,6 +731,7 @@ builds five targets and the Windows installer. Details:
 - [x] Anthropic Messages dialect in `/serve`
 - [x] Queue of typed messages survives a killed process
 - [x] Old steps of a long turn are folded into a summary
+- [x] `grep`, `glob`, `web_fetch`; plan mode; your own commands and agents
 - [ ] Agent mode for CLI accounts (the CLI uses its own tools)
 - [ ] Codex as a plain model
 - [ ] Route feed: which account answers, why, and what is next

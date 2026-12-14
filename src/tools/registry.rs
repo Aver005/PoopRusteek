@@ -9,6 +9,8 @@ pub struct ToolRegistry {
     /// Отложенные задачи процесса. Живут здесь, потому что взводит их
     /// вызов инструмента, а будит `App` — общий владелец только один.
     timers: Arc<timer::TimerStore>,
+    /// Свои агенты для `task`; список меняет и описание инструмента.
+    agents: Mutex<Arc<[crate::custom::agents::AgentDef]>>,
 }
 
 impl ToolRegistry {
@@ -17,6 +19,7 @@ impl ToolRegistry {
             tools: Mutex::new(HashMap::new()),
             skill_tool: Mutex::new(None),
             timers: Arc::new(timer::TimerStore::default()),
+            agents: Mutex::new(Arc::from(Vec::new())),
         };
         registry.register_default_tools();
         registry
@@ -32,12 +35,15 @@ impl ToolRegistry {
             self.register(Arc::new(shell::ShellTool::bash()));
         }
         self.register(Arc::new(question::QuestionTool));
-        self.register(Arc::new(task::TaskTool));
+        self.register(Arc::new(task::TaskTool::default()));
         self.register(Arc::new(shell_control::ShellOutputTool));
         self.register(Arc::new(shell_control::ShellKillTool));
         self.register(Arc::new(shell_control::ShellListTool));
         self.register(Arc::new(shell_control::ShellInputTool));
         self.register(Arc::new(read_file::ReadFileTool));
+        self.register(Arc::new(grep::GrepTool));
+        self.register(Arc::new(glob::GlobTool));
+        self.register(Arc::new(web_fetch::WebFetchTool));
         self.register(Arc::new(edit::EditTool));
         self.register(Arc::new(edit::WriteTool));
         self.register(Arc::new(timer::TimerTool));
@@ -97,6 +103,21 @@ impl ToolRegistry {
         self.register(Arc::new(history_search::HistorySearchTool { semantic }));
     }
 
+    pub fn set_agents(&self, agents: Vec<crate::custom::agents::AgentDef>) {
+        let agents: Arc<[crate::custom::agents::AgentDef]> = agents.into();
+        *self.agents.lock().unwrap() = Arc::clone(&agents);
+        self.register(Arc::new(task::TaskTool { agents }));
+    }
+
+    /// Свой агент по имени, без учёта регистра.
+    pub fn agent(&self, name: &str) -> Option<crate::custom::agents::AgentDef> {
+        let agents = Arc::clone(&self.agents.lock().unwrap());
+        agents
+            .iter()
+            .find(|agent| agent.name.eq_ignore_ascii_case(name))
+            .cloned()
+    }
+
     pub fn update_skills(&self, skills: Vec<SkillDefinition>) {
         let shared = Arc::new(std::sync::RwLock::new(skills));
         let skill_tool = Arc::new(skill::SkillTool {
@@ -153,6 +174,7 @@ mod tests {
     /// injected verbatim into every system prompt. Measured on the worst
     /// case (Windows: both shells + the skill tool; the semantic pair adds
     /// ~1.5 KB more at runtime). Bump only deliberately.
+    /// 2026-12-14: 10 000 → 12 000 за `grep`, `glob`, `web_fetch` (~1.8 КБ).
     #[test]
     fn builtin_tool_definitions_stay_within_byte_budget() {
         let registry = ToolRegistry::new();
@@ -166,8 +188,8 @@ mod tests {
             })
             .sum();
         assert!(
-            total < 10_000,
-            "formatted builtin tool definitions grew to {total} bytes (budget 10000)"
+            total < 12_000,
+            "formatted builtin tool definitions grew to {total} bytes (budget 12000)"
         );
     }
 }

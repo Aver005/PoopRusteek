@@ -7,6 +7,7 @@ mod clipboard;
 mod commands;
 mod config;
 mod context;
+mod custom;
 mod debug_log;
 mod error;
 #[expect(

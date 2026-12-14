@@ -17,6 +17,7 @@
 mod attachments;
 mod client;
 mod endpoints;
+mod hif;
 mod http;
 pub mod mode;
 mod session;
@@ -38,6 +39,8 @@ pub struct DeepseekProvider {
     client: Client,
     token: String,
     client_version: reqwest::header::HeaderValue,
+    /// `x-device-id`; `None` — не задан в конфиге или не UUID.
+    device_id: Option<reqwest::header::HeaderValue>,
     model: String,
     temperature: f32,
     max_tokens: u32,
@@ -49,6 +52,8 @@ pub struct DeepseekProvider {
     limiter: Arc<http::RateLimiter>,
     /// Общий для форков: загрузка файла к сессии не привязана.
     uploads: Arc<attachments::UploadCache>,
+    /// Общий для форков: значения `hif` от аккаунта не зависят.
+    hif: Arc<hif::HifCache>,
 }
 
 impl DeepseekProvider {
@@ -79,6 +84,7 @@ impl DeepseekProvider {
             client,
             token: config.token.clone(),
             client_version: client::client_version(config.client_version.as_deref()),
+            device_id: client::device_id(config.device_id.as_deref()),
             model: config.model.clone(),
             temperature: config.temperature,
             max_tokens: config.max_tokens,
@@ -88,6 +94,7 @@ impl DeepseekProvider {
             max_retries,
             limiter: Arc::default(),
             uploads: Arc::default(),
+            hif: Arc::default(),
         };
 
         debug_log::log(
@@ -113,6 +120,7 @@ impl DeepseekProvider {
             client: self.client.clone(),
             token: self.token.clone(),
             client_version: self.client_version.clone(),
+            device_id: self.device_id.clone(),
             model: self.model.clone(),
             temperature: self.temperature,
             max_tokens: self.max_tokens,
@@ -122,6 +130,7 @@ impl DeepseekProvider {
             max_retries: self.max_retries,
             limiter: Arc::clone(&self.limiter),
             uploads: Arc::clone(&self.uploads),
+            hif: Arc::clone(&self.hif),
         }
     }
 
@@ -202,9 +211,10 @@ impl DeepseekProvider {
         reply_chars: &mut usize,
     ) -> AppResult<Ending> {
         let (response, session_id) = own_wait.during(self.send_request(request)).await?;
+        let retry_point = self.retry_point(&session_id)?;
         // Всё отданное наружу: продолжение начинается с его повтора.
         let mut delivered = String::new();
-        let mut read = {
+        let first = {
             let mut forward = |text: String| {
                 delivered.push_str(&text);
                 on_text(text);
@@ -217,7 +227,18 @@ impl DeepseekProvider {
                 &mut forward,
                 reply_chars,
             )
-            .await?
+            .await
+        };
+        let mut read = match first {
+            Err(AppError::RateLimited(message)) => {
+                self.rewind_to(&retry_point)?;
+                debug_log::log(
+                    &format!("completion.{log_tag}.rewound"),
+                    format!("parent_message_id={:?}", self.session()?.parent_message_id),
+                );
+                return Err(AppError::RateLimited(message));
+            }
+            other => other?,
         };
         // Лимит вывода — не конец: сервер дописывает свой ответ сам, одним
         // сообщением и без PoW. Не вышло — `length` уходит наверх, там
@@ -263,7 +284,12 @@ impl DeepseekProvider {
                     &mut forward,
                     &mut snapshot_chars,
                 )
-                .await?;
+                .await
+                // Текст уже ушёл наружу: повтор всего запроса задвоил бы его.
+                .map_err(|error| match error {
+                    AppError::RateLimited(message) => AppError::Provider(message),
+                    other => other,
+                })?;
         }
         Ok(read.ending)
     }
@@ -728,6 +754,7 @@ mod tests {
             temperature: 0.0,
             max_tokens: 128,
             client_version: None,
+            device_id: None,
         };
         DeepseekProvider::new(&config, 0, 0, 0).expect("client builds")
     }
@@ -741,15 +768,45 @@ mod tests {
     }
 
     /// Через настоящий `auth_headers`: тест поймает и выпавший вызов, и
-    /// заголовок, перезаписанный позже. `x-device-id` и часовой пояс веб
-    /// тоже шлёт — мы нет: без них проходит, а опознавательных данных меньше.
+    /// заголовок, перезаписанный позже.
     #[test]
     fn requests_carry_the_live_web_client_identity() {
         let headers = provider().auth_headers().unwrap();
         assert_eq!(headers["x-client-platform"], "web");
-        assert_eq!(headers["x-client-version"], "2.5.0");
+        assert_eq!(headers["x-client-version"], "2.10.2");
+        assert!(headers.contains_key("x-client-timezone-offset"));
+        assert!(!headers.contains_key("x-device-id"), "no device configured");
         assert_eq!(headers["x-client-bundle-id"], "com.deepseek.chat");
         assert_eq!(headers["x-client-locale"], "en_US");
+    }
+
+    /// 2026-12-14: без устройства DeepSeek закрывал сессию владельца и в браузере.
+    #[test]
+    fn a_configured_device_reaches_every_request() {
+        let config = ProviderConfig {
+            device_id: Some(" 0f8fad5b-d9cb-469f-a165-70867728950e ".to_string()),
+            ..ProviderConfig::default()
+        };
+        let provider = DeepseekProvider::new(&config, 0, 0, 0).unwrap();
+        let headers = provider.fork_session().auth_headers().unwrap();
+        assert_eq!(
+            headers["x-device-id"],
+            "0f8fad5b-d9cb-469f-a165-70867728950e"
+        );
+        assert_eq!(headers["x-device-model"], "");
+    }
+
+    #[test]
+    fn a_device_id_that_is_not_a_uuid_is_not_sent() {
+        let config = ProviderConfig {
+            device_id: Some("my-laptop".to_string()),
+            ..ProviderConfig::default()
+        };
+        let headers = DeepseekProvider::new(&config, 0, 0, 0)
+            .unwrap()
+            .auth_headers()
+            .unwrap();
+        assert!(!headers.contains_key("x-device-id"));
     }
 
     #[test]
@@ -763,6 +820,46 @@ mod tests {
             .auth_headers()
             .unwrap();
         assert_eq!(headers["x-client-version"], "2.7.3");
+    }
+
+    /// Живые прогоны 2026-12-14: лимит в потоке после события `parent`, повтор
+    /// уходил с id отклонённого ответа и получал `invalid message id (biz_code 26)`.
+    #[test]
+    fn a_rate_limit_retry_starts_from_where_the_request_left() {
+        let p = provider();
+        {
+            let mut s = p.session_state.lock().unwrap();
+            s.session_id = Some("sess-1".to_string());
+            s.parent_message_id = Some(2);
+            s.system_sent_for_session = false;
+            s.pending_system_prompt = Some("SYS".to_string());
+        }
+        let point = p.retry_point("sess-1").unwrap();
+        // Поток успел прислать id нового ответа, затем — отказ по лимиту.
+        p.mark_session_after_success("sess-1", Some(4)).unwrap();
+        p.rewind_to(&point).unwrap();
+        let s = p.session_state.lock().unwrap();
+        assert_eq!(s.parent_message_id, Some(2));
+        assert!(
+            !s.system_sent_for_session,
+            "the prompt never reached the model"
+        );
+        assert_eq!(s.pending_system_prompt.as_deref(), Some("SYS"));
+        assert_eq!(s.held_system_prompt, None);
+    }
+
+    #[test]
+    fn a_rewind_never_touches_a_different_session() {
+        let p = provider();
+        p.session_state.lock().unwrap().session_id = Some("old".to_string());
+        let point = p.retry_point("old").unwrap();
+        {
+            let mut s = p.session_state.lock().unwrap();
+            s.session_id = Some("new".to_string());
+            s.parent_message_id = Some(9);
+        }
+        p.rewind_to(&point).unwrap();
+        assert_eq!(p.session_state.lock().unwrap().parent_message_id, Some(9));
     }
 
     #[test]
