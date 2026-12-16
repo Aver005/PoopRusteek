@@ -14,8 +14,6 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
 
-const DEEPSEEK_HOST: &str = "chat.deepseek.com";
-
 /// Ответ — HTML-страница: так WAF/капча отвечают вместо API, иногда с 200 OK.
 pub(super) fn is_html_response(response: &Response) -> bool {
     response
@@ -118,20 +116,14 @@ fn is_json_body(content_type: &str, body: &str) -> bool {
     matches!(body.trim_start().as_bytes().first(), Some(b'{' | b'['))
 }
 
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36";
-
 impl DeepseekProvider {
     pub(super) fn auth_headers(&self) -> AppResult<HeaderMap> {
         let mut headers = HeaderMap::new();
-        headers.insert("Host", HeaderValue::from_static(DEEPSEEK_HOST));
-        headers.insert("User-Agent", HeaderValue::from_static(USER_AGENT));
-        headers.insert("Accept", HeaderValue::from_static("application/json"));
-        // No manual Accept-Encoding: setting it by hand disables reqwest's
-        // auto-decompression, and gzip isn't among our enabled features — a
-        // server honoring it would hand us bytes we'd garble.
+        // Распаковку делает reqwest и при заданном вручную Accept-Encoding:
+        // её включают возможности gzip/brotli/zstd/deflate в Cargo.toml.
+        super::client::insert_browser(&mut headers, super::client::FetchSite::SameOrigin);
         headers.insert("Content-Type", HeaderValue::from_static("application/json"));
         super::client::insert_identity(&mut headers, &self.client_version, self.device_id.as_ref());
-        headers.insert("accept-charset", HeaderValue::from_static("UTF-8"));
         let bearer = format!("Bearer {}", self.token);
         headers.insert(
             "Authorization",
@@ -241,11 +233,11 @@ impl DeepseekProvider {
             self.enforce_rate_limit().await;
             self.log_http_request(action, url, headers, body.unwrap_or(&Value::Null));
             let request = match body {
-                Some(body) => self.client.post(url).json(body),
-                None => self.client.get(url),
+                Some(body) => self.client.post(url).json(body).headers(headers.clone()),
+                None => self.client.get(url).headers(same_origin_get(headers)),
             };
             let last_try = attempt + 1 >= max_attempts;
-            match request.headers(headers.clone()).send().await {
+            match request.send().await {
                 Ok(response) => {
                     let status = response.status();
                     debug_log::log(
@@ -421,6 +413,13 @@ fn retry_after(response: &Response) -> Option<Duration> {
     Some(Duration::from_secs(seconds.min(60)))
 }
 
+/// GET со страницы того же origin Chrome шлёт без `Origin`.
+fn same_origin_get(headers: &HeaderMap) -> HeaderMap {
+    let mut headers = headers.clone();
+    headers.remove(reqwest::header::ORIGIN);
+    headers
+}
+
 /// Общий для провайдера и всех его форков ограничитель частоты: лимит у
 /// DeepSeek на аккаунт, а не на чат.
 #[derive(Debug, Default)]
@@ -479,7 +478,8 @@ impl RateLimiter {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApiRefusal, RateLimiter, api_refusal, attempts_for, is_json_body, not_json_message,
+        ApiRefusal, HeaderMap, RateLimiter, api_refusal, attempts_for, is_json_body,
+        not_json_message, same_origin_get,
     };
 
     /// Параллельные запросы встают в очередь: третий ждёт два шага, а не один.
@@ -590,6 +590,60 @@ mod tests {
         assert!(api_refusal(&payload).is_none());
         // Конверта нет вовсе (не-DeepSeek форма) — отказом это не считается.
         assert!(api_refusal(&serde_json::json!({ "anything": 1 })).is_none());
+    }
+
+    /// reqwest 0.13 распаковывает и при Accept-Encoding, заданном вручную:
+    /// на этом держится профиль Chrome в `auth_headers`.
+    #[tokio::test]
+    async fn a_gzip_reply_is_unpacked_with_a_hand_set_accept_encoding() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // `{"ok":true}`, сжатый gzip.
+        const BODY: [u8; 31] = [
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 86, 202, 207, 86, 178, 42, 41, 42, 77, 173, 5,
+            0, 144, 95, 212, 167, 11, 0, 0, 0,
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 8192];
+            let read = socket.read(&mut request).await.unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                BODY.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&BODY).await.unwrap();
+            String::from_utf8(request[..read].to_vec()).unwrap()
+        });
+        let mut headers = HeaderMap::new();
+        super::super::client::insert_browser(
+            &mut headers,
+            super::super::client::FetchSite::SameSite,
+        );
+        let reply = reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .headers(headers)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.text().await.unwrap(), r#"{"ok":true}"#);
+        let request = server.await.unwrap().to_ascii_lowercase();
+        assert!(
+            request.contains("accept-encoding: gzip, deflate, br, zstd\r\n"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_same_origin_get_drops_the_origin() {
+        let mut headers = HeaderMap::new();
+        super::super::client::insert_browser(
+            &mut headers,
+            super::super::client::FetchSite::SameOrigin,
+        );
+        assert!(headers.contains_key("origin"), "POST keeps it");
+        assert!(!same_origin_get(&headers).contains_key("origin"));
     }
 
     #[test]

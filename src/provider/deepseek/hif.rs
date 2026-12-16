@@ -69,8 +69,11 @@ impl HifCache {
 }
 
 async fn fetch(client: &Client, url: &str) -> Result<(String, Duration), String> {
+    let mut headers = HeaderMap::new();
+    super::client::insert_browser(&mut headers, super::client::FetchSite::SameSite);
     let response = client
         .get(url)
+        .headers(headers)
         .timeout(FETCH_TIMEOUT)
         .send()
         .await

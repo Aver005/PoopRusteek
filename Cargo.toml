@@ -31,7 +31,7 @@ ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 
 # HTTP
-reqwest = { version = "0.13", features = ["json", "stream", "cookies", "rustls", "multipart", "form"], default-features = false }
+reqwest = { version = "0.13", features = ["json", "stream", "cookies", "rustls", "multipart", "form", "gzip", "deflate", "brotli", "zstd"], default-features = false }
 # HTTP server (`/serve` API mode) — hyper directly instead of a framework:
 # three routes don't justify axum's tower stack, and hyper 1.x is already in
 # the dependency tree via reqwest.

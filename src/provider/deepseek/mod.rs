@@ -778,6 +778,12 @@ mod tests {
         assert!(!headers.contains_key("x-device-id"), "no device configured");
         assert_eq!(headers["x-client-bundle-id"], "com.deepseek.chat");
         assert_eq!(headers["x-client-locale"], "en_US");
+        assert_eq!(headers["sec-fetch-site"], "same-origin");
+        assert_eq!(headers["accept-encoding"], "gzip, deflate, br, zstd");
+        assert!(headers.contains_key("sec-ch-ua"));
+        // Chrome не шлёт ни того, ни другого: оба остались от клиента Android.
+        assert!(!headers.contains_key("accept-charset"));
+        assert!(!headers.contains_key("host"));
     }
 
     /// 2026-12-14: без устройства DeepSeek закрывал сессию владельца и в браузере.

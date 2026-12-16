@@ -17,6 +17,82 @@ const CLIENT_VERSION_TOO_LOW: i64 = 40005;
 /// Код отказа для протухшего или чужого токена.
 const INVALID_TOKEN: i64 = 40003;
 
+/// Chrome, которым представляемся. От него строятся и User-Agent, и `sec-ch-ua`.
+const CHROME_MAJOR: u32 = 159;
+const ORIGIN: &str = "https://chat.deepseek.com";
+const REFERER: &str = "https://chat.deepseek.com/";
+
+/// Откуда страница шлёт запрос: от этого зависит `sec-fetch-site`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FetchSite {
+    /// `/api/` самого chat.deepseek.com.
+    SameOrigin,
+    /// Другой поддомен deepseek.com (`hif-*`): тот же сайт, другой origin.
+    SameSite,
+}
+
+/// Заголовки, которые Chrome ставит сам к `fetch` со страницы чата. Без них
+/// UA Chrome противоречит остальному запросу.
+pub(super) fn insert_browser(headers: &mut HeaderMap, site: FetchSite) {
+    let user_agent = format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_MAJOR}.0.0.0 Safari/537.36"
+    );
+    let fixed = [
+        ("accept", "*/*"),
+        ("accept-encoding", "gzip, deflate, br, zstd"),
+        ("accept-language", "en-US,en;q=0.9"),
+        ("origin", ORIGIN),
+        ("referer", REFERER),
+        ("sec-ch-ua-mobile", "?0"),
+        ("sec-ch-ua-platform", "\"Windows\""),
+        ("sec-fetch-dest", "empty"),
+        ("sec-fetch-mode", "cors"),
+        ("priority", "u=1, i"),
+    ];
+    for (name, value) in fixed {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    let site = match site {
+        FetchSite::SameOrigin => "same-origin",
+        FetchSite::SameSite => "same-site",
+    };
+    headers.insert("sec-fetch-site", HeaderValue::from_static(site));
+    if let Ok(value) = HeaderValue::from_str(&user_agent) {
+        headers.insert("user-agent", value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&sec_ch_ua(CHROME_MAJOR)) {
+        headers.insert("sec-ch-ua", value);
+    }
+}
+
+/// Список брендов Chrome с подставным брендом, как его строит сам Chromium
+/// (`GetGreasedUserAgentBrandVersion`): символы, версия и порядок зависят от мажорной версии.
+fn sec_ch_ua(major: u32) -> String {
+    const CHARS: [char; 11] = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'];
+    const VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let seed = major as usize;
+    let grease = format!(
+        "\"Not{}A{}Brand\";v=\"{}\"",
+        CHARS[seed % CHARS.len()],
+        CHARS[(seed + 1) % CHARS.len()],
+        VERSIONS[seed % VERSIONS.len()]
+    );
+    let order = ORDERS[seed % ORDERS.len()];
+    let mut brands = [String::new(), String::new(), String::new()];
+    brands[order[0]] = grease;
+    brands[order[1]] = format!("\"Chromium\";v=\"{major}\"");
+    brands[order[2]] = format!("\"Google Chrome\";v=\"{major}\"");
+    brands.join(", ")
+}
+
 /// Версия для заголовка: из `[provider] client_version`, иначе встроенная.
 /// Негодное значение не валит провайдера: иначе приложение уходит на экран
 /// токена с ложной причиной, а встроенная версия хотя бы честно попробует.
@@ -105,6 +181,49 @@ mod tests {
     #[test]
     fn an_unusable_override_falls_back_instead_of_breaking_the_provider() {
         assert_eq!(client_version(Some("2.6\n.0")), DEFAULT_CLIENT_VERSION);
+    }
+
+    /// Строки, снятые с настоящего Chrome этих версий.
+    #[test]
+    fn brand_list_matches_what_chrome_sends() {
+        let real = [
+            (
+                120,
+                r#""Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120""#,
+            ),
+            (
+                123,
+                r#""Google Chrome";v="123", "Not:A-Brand";v="8", "Chromium";v="123""#,
+            ),
+            (
+                124,
+                r#""Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99""#,
+            ),
+            (
+                131,
+                r#""Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24""#,
+            ),
+            (
+                138,
+                r#""Not)A;Brand";v="8", "Chromium";v="138", "Google Chrome";v="138""#,
+            ),
+        ];
+        for (major, expected) in real {
+            assert_eq!(sec_ch_ua(major), expected, "Chrome {major}");
+        }
+    }
+
+    #[test]
+    fn user_agent_and_client_hints_name_the_same_chrome() {
+        let mut headers = HeaderMap::new();
+        insert_browser(&mut headers, FetchSite::SameOrigin);
+        let major = format!("Chrome/{CHROME_MAJOR}.0.0.0");
+        assert!(headers["user-agent"].to_str().unwrap().contains(&major));
+        let hint = format!("\"Google Chrome\";v=\"{CHROME_MAJOR}\"");
+        assert!(headers["sec-ch-ua"].to_str().unwrap().contains(&hint));
+        assert_eq!(headers["sec-fetch-site"], "same-origin");
+        insert_browser(&mut headers, FetchSite::SameSite);
+        assert_eq!(headers["sec-fetch-site"], "same-site");
     }
 
     #[test]
