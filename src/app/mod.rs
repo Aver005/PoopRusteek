@@ -797,13 +797,12 @@ impl App {
                 let _ = provider.discard_remote_session().await;
             })
             .collect();
-        if !discards.is_empty() {
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                futures::future::join_all(discards),
-            )
-            .await;
-        }
+        // Удаление у DeepSeek отложено очередью: на выходе её дожимаем тем же сроком.
+        let discard_all = async {
+            futures::future::join_all(discards).await;
+            crate::provider::deepseek::flush_pending_deletions().await;
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), discard_all).await;
         // Queued session/history writes must land before exit — per-turn
         // saves run on the persist worker now, and quitting right after a
         // turn completes must not lose that turn's save. Bounded like the

@@ -10,6 +10,7 @@ const POW_SOLVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 use super::http::{ApiRefusal, api_refusal};
 use crate::debug_log;
 use crate::error::{AppError, AppResult};
+use crate::provider::failure::{FailureClass, ProviderFailure};
 use crate::provider::prompt;
 use crate::provider::{ChatMessage, CompletionRequest, Role};
 use reqwest::{Response, header::HeaderValue};
@@ -39,13 +40,34 @@ pub(super) fn completion_refused(message: &str) -> AppError {
 }
 
 /// Конверт отказа, пришедший строкой потока: без `data:`, целиком JSON.
-pub(super) fn refusal_in_line(line: &str) -> Option<String> {
+pub(super) fn refusal_in_line(line: &str) -> Option<AppError> {
     let trimmed = line.trim();
     if !trimmed.starts_with('{') {
         return None;
     }
     let payload: Value = serde_json::from_str(trimmed).ok()?;
-    api_refusal(&payload).map(|refusal| refusal.message().to_string())
+    completion_refusal(&payload)
+}
+
+/// Отказ ответа из конверта. Мьют — отказ аккаунта, а не запроса: шлюз уводит
+/// следующие запросы на другой аккаунт, а не повторяет на этом.
+fn completion_refusal(payload: &Value) -> Option<AppError> {
+    let refusal = api_refusal(payload)?;
+    let muted = matches!(refusal, ApiRefusal::Business(_))
+        && payload["data"]["biz_code"].as_i64() == Some(super::client::MUTED);
+    if !muted {
+        return Some(completion_refused(refusal.message()));
+    }
+    Some(AppError::Upstream(Box::new(ProviderFailure {
+        class: FailureClass::AccountBlocked,
+        status: None,
+        message: format!(
+            "{COMPLETION_REFUSED}: {} — {}",
+            refusal.message(),
+            super::client::MUTED_HINT
+        ),
+        limits: None,
+    })))
 }
 
 /// Пути вложений по порядку, без повторов: один файл дважды — одна загрузка.
@@ -188,10 +210,9 @@ impl DeepseekProvider {
 
     pub(super) async fn read_completion_refusal(response: Response) -> AppError {
         match Self::read_json::<Value>("completion.request", response, COMPLETION_REFUSED).await {
-            Ok(payload) => completion_refused(&api_refusal(&payload).map_or_else(
-                || "the endpoint answered JSON instead of an event stream".to_string(),
-                |refusal| refusal.message().to_string(),
-            )),
+            Ok(payload) => completion_refusal(&payload).unwrap_or_else(|| {
+                completion_refused("the endpoint answered JSON instead of an event stream")
+            }),
             Err(error) => error,
         }
     }
@@ -1156,10 +1177,29 @@ mod tests {
     #[test]
     fn a_refusal_line_is_told_apart_from_stream_frames() {
         let refusal = refusal_in_line(r#"{"code":40300,"msg":"MISSING_HEADER","data":null}"#);
-        assert_eq!(refusal.as_deref(), Some("MISSING_HEADER (code 40300)"));
+        assert_eq!(
+            refusal.map(|error| error.to_string()).as_deref(),
+            Some("Provider error: Chat completion refused: MISSING_HEADER (code 40300)")
+        );
         assert!(refusal_in_line(r#"data: {"code":40300,"msg":"x"}"#).is_none());
         assert!(refusal_in_line(r#"{"v":{"response":{"message_id":2}}}"#).is_none());
         assert!(refusal_in_line("event: close").is_none());
+    }
+
+    /// Мьют приходит с 200 OK; шлюзу нужен класс, иначе он повторит на том же аккаунте.
+    #[test]
+    fn a_muted_account_is_an_account_refusal() {
+        let line = r#"{"code":0,"msg":"","data":{"biz_code":5,"biz_msg":"user is muted","biz_data":null}}"#;
+        let error = refusal_in_line(line).expect("mute is a refusal");
+        assert_eq!(
+            error.failure_class(),
+            Some(crate::provider::failure::FailureClass::AccountBlocked)
+        );
+        let text = error.to_string();
+        assert!(text.contains("user is muted (biz_code 5)"), "{text}");
+        assert!(text.contains("muted this account"), "{text}");
+        let other = refusal_in_line(r#"{"code":0,"data":{"biz_code":1,"biz_msg":"x"}}"#).unwrap();
+        assert_eq!(other.failure_class(), None);
     }
 
     /// The frame that made the harness's "agent silently did nothing" run

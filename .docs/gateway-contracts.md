@@ -77,8 +77,8 @@ pub trait SecretResolver: Send + Sync {
 - `RoutedProvider::native_tools()` отвечает **константой маршрута** (`Route::tool_mode`): `agent/runner.rs` читает её один раз за ход. Адаптер подчиняется `CallContext.tool_mode`: в промптовом режиме API-адаптер не шлёт `tools`.
 - Шаг с `!Capabilities::usable_for_tool_turn(mode)` пропускается (`SkipReason::NotPureModel/ToolModeMismatch`). CLI с `pure_model = false` не берётся никогда.
 - Fallback только пока `EmitTracker::emitted() == false`; чанки без текста и вызовов (живые сигналы, расход) не считаются.
-- `fork()` и суб-агенты делят движок и **семафор на аккаунт** (`Account::max_concurrency`: CLI и DeepSeek 1, API 4); занятый первый шаг не ждёт, а пропускается (`SkipReason::Busy`), очередь только если больше некого.
-- Смена цели в беседе: `history::flatten_for_switch` до первого вызова, новый `Backend::fork()`, серверная сессия DeepSeek уходит в `discard_session`. `provider_state` не переносить.
+- `fork()` и суб-агенты делят движок и **семафор на аккаунт** (`Account::max_concurrency`: CLI 1, API 4, DeepSeek web всегда 1 — его провайдер сам пускает одну генерацию на токен); занятый первый шаг не ждёт, а пропускается (`SkipReason::Busy`), очередь только если больше некого.
+- Смена цели в беседе: `history::flatten_for_switch` до первого вызова, новый `Backend::fork()`, серверная сессия DeepSeek уходит в `discard_session` (удаление отложено очередью `provider/deepseek/deletions.rs`). `provider_state` не переносить.
 - Cooldown: `Retry-After` соблюдать всегда, успешный вызов снимает его, после перезапуска `StateHint` — только подсказка (порядок «в конец»), решает первый вызов.
 - Читать поток бэкенда **до конца**, даже когда получатель остановился на `finish_reason` (`collect_stream` выходит сразу, ждёт задачу `AFTER_STOP_GRACE` = 5 с): чанк расхода OpenAI приходит позже.
 - Все точки сборки провайдера заменяют вызов на `gateway::handle::main_provider(&config, gateway)`: `app/mod.rs` (`new`, `rebuild_provider`), `app/keys/onboarding.rs` (передаёт TUI), `harness/driver.rs`, а `model_cache::refresh` ходит через живые `Backend::list_models`.

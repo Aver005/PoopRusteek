@@ -438,6 +438,11 @@ impl Account {
 
     /// Сколько вызовов можно вести одновременно (движок держит семафор).
     pub fn max_concurrency(&self) -> u32 {
+        // Провайдер DeepSeek сам пускает одну генерацию на токен; большее число
+        // лишь держало бы запросы в его очереди вместо другого аккаунта.
+        if self.provider == AccountProvider::DeepseekWeb {
+            return 1;
+        }
         self.limits.max_concurrency.unwrap_or(match self.provider {
             AccountProvider::DeepseekWeb
             | AccountProvider::CliClaude
@@ -1531,6 +1536,13 @@ provider = \"cli:claude\"
         assert_eq!(new(AccountProvider::CliClaude).max_concurrency(), 1);
         assert_eq!(new(AccountProvider::DeepseekWeb).max_concurrency(), 1);
         assert_eq!(new(AccountProvider::Openai).max_concurrency(), 4);
+        let mut deepseek = new(AccountProvider::DeepseekWeb);
+        deepseek.limits.max_concurrency = Some(3);
+        assert_eq!(
+            deepseek.max_concurrency(),
+            1,
+            "DeepSeek web is capped at one"
+        );
         let mut custom = new(AccountProvider::Openai);
         custom.limits.max_concurrency = Some(0);
         let config = GatewayConfig {

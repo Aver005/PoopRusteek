@@ -130,6 +130,9 @@ pub async fn run(config: Config) -> AppResult<()> {
             }
         }
     }
+    // Отложенные удаления сессий DeepSeek: после выхода их уже никто не сделает.
+    let flush = crate::provider::deepseek::flush_pending_deletions();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), flush).await;
     Ok(())
 }
 

@@ -16,6 +16,9 @@ const LOCALE: &str = "en_US";
 const CLIENT_VERSION_TOO_LOW: i64 = 40005;
 /// Код отказа для протухшего или чужого токена.
 const INVALID_TOKEN: i64 = 40003;
+/// `biz_code` заглушённого аккаунта: приходит с 200 OK, `/users/current` при этом в порядке.
+pub(super) const MUTED: i64 = 5;
+pub(super) const MUTED_HINT: &str = "DeepSeek has temporarily muted this account, usually after parallel or too frequent requests. Wait before sending again; the web chat is muted too";
 
 /// Chrome, которым представляемся. От него строятся и User-Agent, и `sec-ch-ua`.
 const CHROME_MAJOR: u32 = 159;

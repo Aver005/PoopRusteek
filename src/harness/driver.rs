@@ -1329,8 +1329,10 @@ async fn drive(
     // Разом и с одним сроком: по очереди десяток зависших форков съел бы
     // запас сценария на завершение ребёнка.
     let forks = std::mem::take(&mut verdict.forks);
-    let discards =
-        futures::future::join_all(forks.iter().map(|fork| fork.discard_remote_session()));
+    let discards = async {
+        futures::future::join_all(forks.iter().map(|fork| fork.discard_remote_session())).await;
+        crate::provider::deepseek::flush_pending_deletions().await;
+    };
     let _ = tokio::time::timeout(Duration::from_secs(5), discards).await;
 
     let session_id = if options.saves_session() {

@@ -10,12 +10,14 @@
 //! - `http`: transport plumbing (headers, redaction/debug logging, retry
 //!   backoff, generic JSON/GET request senders, rate limiting).
 //! - `session`: server-side chat session lifecycle (create/ensure/mark).
+//! - `deletions`: deferred, batched deletion of ephemeral remote sessions.
 //! - `stream`: request-body building and SSE event parsing helpers.
 //! - `endpoints`: the full reverse-engineered REST surface, including the
 //!   large `#[expect(dead_code)]` collection of wrappers kept for parity with
 //!   the upstream API but not yet driven by this TUI.
 mod attachments;
 mod client;
+mod deletions;
 mod endpoints;
 mod hif;
 mod http;
@@ -34,6 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use session::SessionState;
+
+pub use deletions::flush as flush_pending_deletions;
 
 pub struct DeepseekProvider {
     client: Client,
@@ -54,6 +58,8 @@ pub struct DeepseekProvider {
     uploads: Arc<attachments::UploadCache>,
     /// Общий для форков: значения `hif` от аккаунта не зависят.
     hif: Arc<hif::HifCache>,
+    /// Общая для всех провайдеров с этим токеном, см. [`http::generation_gate`].
+    generations: Arc<tokio::sync::Semaphore>,
 }
 
 impl DeepseekProvider {
@@ -95,6 +101,7 @@ impl DeepseekProvider {
             limiter: Arc::default(),
             uploads: Arc::default(),
             hif: Arc::default(),
+            generations: http::generation_gate(&config.token),
         };
 
         debug_log::log(
@@ -131,6 +138,7 @@ impl DeepseekProvider {
             limiter: Arc::clone(&self.limiter),
             uploads: Arc::clone(&self.uploads),
             hif: Arc::clone(&self.hif),
+            generations: Arc::clone(&self.generations),
         }
     }
 
@@ -157,6 +165,17 @@ impl DeepseekProvider {
         own_wait: &OwnWait,
         mut on_text: impl FnMut(String) + Send,
     ) -> AppResult<Ending> {
+        // Место держится весь ответ, с повторами и дописыванием: это одна генерация.
+        if self.generations.available_permits() == 0 {
+            debug_log::log(
+                &format!("completion.{log_tag}.queued"),
+                "another generation is running on this account",
+            );
+        }
+        let _generation = own_wait
+            .during(Arc::clone(&self.generations).acquire_owned())
+            .await
+            .map_err(|_| AppError::Provider("generation queue closed".to_string()))?;
         // Even with retries disabled, one wait-and-retry is worth it: a rate
         // limit is transient by definition.
         let max_attempts = http::attempts_for(self.max_retries).max(2);
@@ -334,8 +353,8 @@ impl DeepseekProvider {
             for line in sse.push_bytes(&chunk) {
                 let Some(event) = stream::process_stream_line(&line) else {
                     // Отказ без метки JSON в заголовке: строка без `data:`.
-                    if let Some(message) = stream::refusal_in_line(&line) {
-                        return Err(stream::completion_refused(&message));
+                    if let Some(refusal) = stream::refusal_in_line(&line) {
+                        return Err(refusal);
                     }
                     // Unrecognized lines are logged so protocol changes stay
                     // visible instead of silently dropping server events.
@@ -422,8 +441,8 @@ impl DeepseekProvider {
         }
 
         // JSON-отказ приходит одной строкой без перевода строки и остаётся в буфере.
-        if let Some(message) = sse.finish().as_deref().and_then(stream::refusal_in_line) {
-            return Err(stream::completion_refused(&message));
+        if let Some(refusal) = sse.finish().as_deref().and_then(stream::refusal_in_line) {
+            return Err(refusal);
         }
         flush_thinking(&mut think, on_text, reply_chars);
         self.mark_session_after_success(&session_id, parent_message_id)?;
@@ -634,11 +653,7 @@ impl LLMProvider for DeepseekProvider {
             id
         };
         if let Some(id) = session_id {
-            debug_log::log(
-                "session.discard",
-                format!("deleting ephemeral remote session {id}"),
-            );
-            self.delete_remote_session(&id).await?;
+            deletions::enqueue(id, Arc::new(self.fork_session()));
         }
         Ok(())
     }
@@ -784,6 +799,25 @@ mod tests {
         // Chrome не шлёт ни того, ни другого: оба остались от клиента Android.
         assert!(!headers.contains_key("accept-charset"));
         assert!(!headers.contains_key("host"));
+    }
+
+    /// TUI, `/serve` и шлюз строят провайдеров порознь, а аккаунт у них один.
+    #[test]
+    fn providers_with_one_token_share_one_generation() {
+        let config = |token: &str| ProviderConfig {
+            token: token.to_string(),
+            ..ProviderConfig::default()
+        };
+        let tui = DeepseekProvider::new(&config("gate-test-a"), 0, 0, 0).unwrap();
+        let serve = DeepseekProvider::new(&config("gate-test-a"), 0, 0, 0).unwrap();
+        let other = DeepseekProvider::new(&config("gate-test-b"), 0, 0, 0).unwrap();
+        assert!(Arc::ptr_eq(&tui.generations, &serve.generations));
+        assert!(Arc::ptr_eq(
+            &tui.generations,
+            &tui.fork_session().generations
+        ));
+        assert!(!Arc::ptr_eq(&tui.generations, &other.generations));
+        assert_eq!(tui.generations.available_permits(), 1);
     }
 
     /// 2026-12-14: без устройства DeepSeek закрывал сессию владельца и в браузере.

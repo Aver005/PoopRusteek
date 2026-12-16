@@ -420,6 +420,29 @@ fn same_origin_get(headers: &HeaderMap) -> HeaderMap {
     headers
 }
 
+/// Генераций одновременно на аккаунт. За две параллельные DeepSeek ограничивает
+/// аккаунт за минуты (разбор обёрток, `JOURNAL/2026-12-16-deepseek-profile.md`).
+const GENERATIONS_PER_ACCOUNT: usize = 1;
+
+/// Очередь генераций аккаунта, общая для всех провайдеров с этим токеном:
+/// TUI, `/serve` и шлюз строят их порознь.
+pub(super) fn generation_gate(token: &str) -> std::sync::Arc<tokio::sync::Semaphore> {
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::sync::{Arc, LazyLock, Mutex};
+    type Gates = Mutex<HashMap<u64, Arc<tokio::sync::Semaphore>>>;
+    static GATES: LazyLock<Gates> = LazyLock::new(Gates::default);
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    token.hash(&mut hasher);
+    let key = hasher.finish();
+    let fresh = || Arc::new(tokio::sync::Semaphore::new(GENERATIONS_PER_ACCOUNT));
+    match GATES.lock() {
+        Ok(mut gates) => Arc::clone(gates.entry(key).or_insert_with(fresh)),
+        Err(_) => fresh(),
+    }
+}
+
 /// Общий для провайдера и всех его форков ограничитель частоты: лимит у
 /// DeepSeek на аккаунт, а не на чат.
 #[derive(Debug, Default)]

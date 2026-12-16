@@ -126,7 +126,7 @@ soft_pct = 85              # с этого процента аккаунт ух�
 hard_pct = 97              # с этого — не берётся
 requests_per_minute = 30
 budget_usd_month = 50      # заявлен, но в релизе не применяется
-max_concurrency = 4        # CLI и DeepSeek 1, API 4
+max_concurrency = 4        # CLI 1, API 4; у deepseek_web всегда 1
 
 [[routes]]
 id = "coding"
