@@ -205,12 +205,13 @@ impl DeepseekProvider {
         sleep(wait).await;
     }
 
-    pub(super) async fn send_json_request(
+    /// Тело — любое `Serialize`: структура уходит с ключами в порядке полей, как у сайта.
+    pub(super) async fn send_json_request<B: serde::Serialize + ?Sized>(
         &self,
         action: &str,
         url: &str,
         headers: &HeaderMap,
-        body: &Value,
+        body: &B,
         resend: Resend,
     ) -> AppResult<Response> {
         self.send_with_retry(action, url, headers, Some(body), resend)
@@ -219,19 +220,22 @@ impl DeepseekProvider {
 
     /// Один запрос с повторами по политике `resend`; ограничитель — на каждой
     /// попытке. 429 у безопасных запросов ждёт `Retry-After` и повторяется.
-    async fn send_with_retry(
+    async fn send_with_retry<B: serde::Serialize + ?Sized>(
         &self,
         action: &str,
         url: &str,
         headers: &HeaderMap,
-        body: Option<&Value>,
+        body: Option<&B>,
         resend: Resend,
     ) -> AppResult<Response> {
         let max_attempts = attempts_for(self.max_retries);
         let mut attempt = 0;
+        let logged_body = body.map_or(Value::Null, |body| {
+            serde_json::to_value(body).unwrap_or(Value::Null)
+        });
         loop {
             self.enforce_rate_limit().await;
-            self.log_http_request(action, url, headers, body.unwrap_or(&Value::Null));
+            self.log_http_request(action, url, headers, &logged_body);
             let request = match body {
                 Some(body) => self.client.post(url).json(body).headers(headers.clone()),
                 None => self.client.get(url).headers(same_origin_get(headers)),
@@ -376,7 +380,7 @@ impl DeepseekProvider {
         url: &str,
         headers: &HeaderMap,
     ) -> AppResult<Response> {
-        self.send_with_retry(action, url, headers, None, Resend::Safe)
+        self.send_with_retry::<Value>(action, url, headers, None, Resend::Safe)
             .await
     }
 }

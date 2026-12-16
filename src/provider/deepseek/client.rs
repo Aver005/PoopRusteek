@@ -68,6 +68,22 @@ pub(super) fn insert_browser(headers: &mut HeaderMap, site: FetchSite) {
     }
 }
 
+/// Внутри чата сайт шлёт `Referer` его страницы, а не корня.
+pub(super) fn insert_session_referer(headers: &mut HeaderMap, session_id: &str) {
+    if let Ok(value) = HeaderValue::from_str(&format!("{ORIGIN}/a/chat/s/{session_id}")) {
+        headers.insert("referer", value);
+    }
+}
+
+/// Значения `x-client-*`: сайт шлёт их и на `hif`, но без устройства и токена.
+pub(super) fn identity_only(headers: &HeaderMap) -> HeaderMap {
+    headers
+        .iter()
+        .filter(|(name, _)| name.as_str().starts_with("x-client-"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
 /// Список брендов Chrome с подставным брендом, как его строит сам Chromium
 /// (`GetGreasedUserAgentBrandVersion`): символы, версия и порядок зависят от мажорной версии.
 fn sec_ch_ua(major: u32) -> String {
@@ -210,6 +226,11 @@ mod tests {
                 138,
                 r#""Not)A;Brand";v="8", "Chromium";v="138", "Google Chrome";v="138""#,
             ),
+            // Снято с chat.deepseek.com 2026-12-16.
+            (
+                159,
+                r#""Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159""#,
+            ),
         ];
         for (major, expected) in real {
             assert_eq!(sec_ch_ua(major), expected, "Chrome {major}");
@@ -227,6 +248,40 @@ mod tests {
         assert_eq!(headers["sec-fetch-site"], "same-origin");
         insert_browser(&mut headers, FetchSite::SameSite);
         assert_eq!(headers["sec-fetch-site"], "same-site");
+    }
+
+    #[test]
+    fn inside_a_chat_the_referer_is_the_chat_page() {
+        let mut headers = HeaderMap::new();
+        insert_browser(&mut headers, FetchSite::SameOrigin);
+        insert_session_referer(&mut headers, "11111111-2222-3333-4444-555555555555");
+        assert_eq!(
+            headers["referer"],
+            "https://chat.deepseek.com/a/chat/s/11111111-2222-3333-4444-555555555555"
+        );
+    }
+
+    /// Сайт шлёт на `hif` только `x-client-*`: без устройства, токена и cookie.
+    #[test]
+    fn hif_gets_the_client_identity_only() {
+        let mut headers = HeaderMap::new();
+        let version = HeaderValue::from_static("2.10.2");
+        let device = HeaderValue::from_static("0f8fad5b-d9cb-469f-a165-70867728950e");
+        insert_identity(&mut headers, &version, Some(&device));
+        headers.insert("authorization", HeaderValue::from_static("Bearer t"));
+        let identity = identity_only(&headers);
+        let mut names: Vec<&str> = identity.keys().map(|name| name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "x-client-bundle-id",
+                "x-client-locale",
+                "x-client-platform",
+                "x-client-timezone-offset",
+                "x-client-version"
+            ]
+        );
     }
 
     #[test]

@@ -32,8 +32,9 @@ struct Slot {
 impl HifCache {
     /// Добавить свежие значения в заголовки. Сбой источника не мешает запросу.
     pub(super) async fn insert(&self, client: &Client, headers: &mut HeaderMap) {
+        let identity = super::client::identity_only(headers);
         for (index, (name, url)) in SOURCES.iter().enumerate() {
-            if let Some(value) = self.value(index, client, url).await
+            if let Some(value) = self.value(index, client, url, &identity).await
                 && let Ok(value) = HeaderValue::from_str(&value)
             {
                 headers.insert(*name, value);
@@ -41,7 +42,13 @@ impl HifCache {
         }
     }
 
-    async fn value(&self, index: usize, client: &Client, url: &str) -> Option<String> {
+    async fn value(
+        &self,
+        index: usize,
+        client: &Client,
+        url: &str,
+        identity: &HeaderMap,
+    ) -> Option<String> {
         let cached = self.slots[index].lock().ok()?.clone();
         if cached
             .fresh_until
@@ -50,7 +57,7 @@ impl HifCache {
             return cached.value;
         }
         // Замок не держим через сетевой запрос (инвариант 2).
-        let fetched = fetch(client, url).await;
+        let fetched = fetch(client, url, identity).await;
         let mut slot = self.slots[index].lock().ok()?;
         match fetched {
             Ok((value, ttl)) => {
@@ -68,8 +75,12 @@ impl HifCache {
     }
 }
 
-async fn fetch(client: &Client, url: &str) -> Result<(String, Duration), String> {
-    let mut headers = HeaderMap::new();
+async fn fetch(
+    client: &Client,
+    url: &str,
+    identity: &HeaderMap,
+) -> Result<(String, Duration), String> {
+    let mut headers = identity.clone();
     super::client::insert_browser(&mut headers, super::client::FetchSite::SameSite);
     let response = client
         .get(url)

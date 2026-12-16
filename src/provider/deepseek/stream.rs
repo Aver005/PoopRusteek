@@ -70,6 +70,22 @@ fn completion_refusal(payload: &Value) -> Option<AppError> {
     })))
 }
 
+/// Тело `chat/completion` с ключами в порядке сайта (веб 2.10.2, снято 2026-12-16).
+#[derive(Debug, serde::Serialize)]
+pub(super) struct CompletionBody<'a> {
+    chat_session_id: &'a str,
+    parent_message_id: Option<i64>,
+    model_type: Option<&'static str>,
+    pub(super) prompt: String,
+    ref_file_ids: &'a [String],
+    thinking_enabled: bool,
+    search_enabled: bool,
+    action: Option<&'static str>,
+    preempt: bool,
+    /// Отпечаток Shumei считает только JS сайта; не дождавшись его, сайт шлёт `null`.
+    shumei_device_id: Option<&'static str>,
+}
+
 /// Пути вложений по порядку, без повторов: один файл дважды — одна загрузка.
 fn attachment_paths(messages: &[ChatMessage]) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
@@ -179,7 +195,8 @@ impl DeepseekProvider {
         session_id: &str,
         message_id: i64,
     ) -> AppResult<Response> {
-        let headers = self.auth_headers()?;
+        let mut headers = self.auth_headers()?;
+        super::client::insert_session_referer(&mut headers, session_id);
         let body = json!({
             "chat_session_id": session_id,
             "message_id": message_id,
@@ -217,28 +234,26 @@ impl DeepseekProvider {
         }
     }
 
-    pub(super) fn build_body(
+    pub(super) fn build_body<'a>(
         &self,
         request: &CompletionRequest,
         prompt: String,
-        session: &super::session::SessionSnapshot,
-        ref_file_ids: &[String],
-    ) -> Value {
+        session: &'a super::session::SessionSnapshot,
+        ref_file_ids: &'a [String],
+    ) -> CompletionBody<'a> {
         let mode = super::mode::DeepseekMode::from_model(&request.model);
-
-        json!({
-            "prompt": prompt,
-            "model": "deepseek-chat",
-            "model_type": mode.wire_model_type(session.parent_message_id),
-            "stream": true,
-            "temperature": request.temperature,
-            "max_tokens": request.max_tokens,
-            "ref_file_ids": ref_file_ids,
-            "thinking_enabled": mode.thinking,
-            "search_enabled": mode.search,
-            "chat_session_id": session.session_id,
-            "parent_message_id": session.parent_message_id,
-        })
+        CompletionBody {
+            chat_session_id: &session.session_id,
+            parent_message_id: session.parent_message_id,
+            model_type: mode.wire_model_type(session.parent_message_id),
+            prompt,
+            ref_file_ids,
+            thinking_enabled: mode.thinking,
+            search_enabled: mode.search,
+            action: None,
+            preempt: false,
+            shumei_device_id: None,
+        }
     }
 
     pub(super) async fn send_request(
@@ -286,10 +301,11 @@ impl DeepseekProvider {
                 "system_delivery": delivery_trace,
                 "ref_file_ids": ref_file_ids,
                 "should_reset": should_reset,
-                "prompt_preview": body["prompt"],
+                "prompt_preview": body.prompt,
             }),
         );
-        let headers = self.pow_headers(COMPLETION_URL).await?;
+        let mut headers = self.pow_headers(COMPLETION_URL).await?;
+        super::client::insert_session_referer(&mut headers, &session.session_id);
 
         let response = self
             .send_json_request(
@@ -346,7 +362,8 @@ impl DeepseekProvider {
                 "bad session id {session_id}: {error}"
             )))
         })?;
-        let headers = self.auth_headers().map_err(HistoryError::Unusable)?;
+        let mut headers = self.auth_headers().map_err(HistoryError::Unusable)?;
+        super::client::insert_session_referer(&mut headers, session_id);
         let response = self
             .send_get_request("session.history.request", url.as_str(), &headers)
             .await
@@ -1440,7 +1457,32 @@ mod tests {
             parent_message_id: None,
             system_sent_for_session: false,
         };
-        let body = provider.build_body(&request, "hi".to_string(), &session, &["file-1".into()]);
+        let files = ["file-1".to_string()];
+        let body = provider.build_body(&request, "hi".to_string(), &session, &files);
+        let body = serde_json::to_value(&body).unwrap();
         assert_eq!(body["ref_file_ids"], serde_json::json!(["file-1"]));
+    }
+
+    /// Эталон — тело, снятое с chat.deepseek.com 2026-12-16 (id и текст подменены).
+    #[test]
+    fn the_completion_body_matches_the_site_byte_for_byte() {
+        let provider = DeepseekProvider::new(&crate::config::ProviderConfig::default(), 0, 0, 0)
+            .expect("provider builds offline");
+        let request = CompletionRequest {
+            messages: Vec::new(),
+            tools: Vec::new(),
+            model: "deepseek-chat-search".to_string(),
+            temperature: 0.7,
+            max_tokens: 100,
+            stream: true,
+        };
+        let session = super::super::session::SessionSnapshot {
+            session_id: "11111111-2222-3333-4444-555555555555".to_string(),
+            parent_message_id: None,
+            system_sent_for_session: false,
+        };
+        let body = provider.build_body(&request, "hi".to_string(), &session, &[]);
+        let site = r#"{"chat_session_id":"11111111-2222-3333-4444-555555555555","parent_message_id":null,"model_type":"default","prompt":"hi","ref_file_ids":[],"thinking_enabled":false,"search_enabled":true,"action":null,"preempt":false,"shumei_device_id":null}"#;
+        assert_eq!(serde_json::to_string(&body).unwrap(), site);
     }
 }
