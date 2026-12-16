@@ -1,5 +1,10 @@
 # STATE
 > Live project snapshot. Update on every meaningful change.
+> **2026-12-16 (3) — онбординг: вход через браузер, профиль, права.** Enter на
+> экране токена открывает Chrome/Edge и забирает токен с устройством по DevTools;
+> профиль `src/profile/` (глобальный + проектный с доверием), `/profile`,
+> `/onboarding`, инструмент `apply_profile`; `ToolGate::limits` из профиля.
+> Живьём не проверено. 2322 теста. `JOURNAL/2026-12-16-onboarding-profile.md`.
 > **2026-12-16 (2) — DeepSeek: сверка с живым сайтом и запасной путь для WAF.**
 > Тело ответа как у сайта (`stream::CompletionBody`), `Referer` чата, `x-client-*`
 > на `hif`; проверка WAF через установленный браузер по DevTools
