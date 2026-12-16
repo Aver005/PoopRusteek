@@ -187,6 +187,8 @@ pub enum AppEvent {
         action: OnboardingAction,
         ok: bool,
     },
+    /// Окно входа через браузер закрылось: вход или причина неудачи.
+    BrowserLoginDone(Result<crate::provider::deepseek::BrowserLogin, String>),
 
     /// Событие одного хода агента. Все трое потребителей — фокус, фон
     /// и харнесс — применяют его через `app::reduce`.

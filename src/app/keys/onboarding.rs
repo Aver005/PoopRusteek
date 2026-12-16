@@ -41,41 +41,91 @@ impl App {
             {
                 self.state.onboarding.insert(c);
             }
+            KeyCode::Enter if fresh && self.state.onboarding.wants_browser_login() => {
+                self.start_browser_login();
+            }
             KeyCode::Enter => {
                 if let Some(token) = self.state.onboarding.submit() {
-                    // Commit token + model to config and save.
-                    self.config.provider.token = token;
-                    self.config.provider.model = self.state.onboarding.model_str().to_string();
-                    if let Err(e) = crate::config::save(&self.config) {
-                        tracing::warn!("Onboarding: failed to save config: {e}");
-                    }
-
-                    // Hot-create the provider so the app works without restart.
-                    let Some(provider) =
-                        crate::gateway::handle::main_provider(&self.config, Some(&self.gateway))
-                    else {
-                        // build_provider logged the cause via tracing.
-                        self.state.onboarding.error =
-                            Some("Failed to initialize provider — see log");
-                        return Ok(false);
-                    };
-
-                    // Swap in a fresh main conversation carrying the provider —
-                    // safe, the current one has no messages yet.
-                    self.state.conversations = conversation::Conversations::new(
-                        conversation::Conversation::fresh_main(Some(provider)),
-                    );
                     // Токен мог прийти через буфер, а у Windows есть его история.
-                    self.state.status_message =
-                        "Ready · your token may still be in the clipboard — copy something over it"
-                            .to_string();
-                    self.state.view = View::Chat;
+                    self.finish_onboarding(
+                        token,
+                        None,
+                        "Ready · your token may still be in the clipboard — copy something over it",
+                    );
                 }
                 // If submit() returned None it set an error; the view stays on onboarding.
             }
             _ => {}
         }
         Ok(false)
+    }
+
+    /// Сохранить вход, собрать провайдера и перейти в чат. Общий конец для
+    /// вставленного токена и входа через браузер.
+    fn finish_onboarding(&mut self, token: String, device_id: Option<String>, status: &str) {
+        self.config.provider.token = token;
+        self.config.provider.model = self.state.onboarding.model_str().to_string();
+        if device_id.is_some() {
+            self.config.provider.device_id = device_id;
+        }
+        if let Err(e) = crate::config::save(&self.config) {
+            tracing::warn!("Onboarding: failed to save config: {e}");
+        }
+
+        // Hot-create the provider so the app works without restart.
+        let Some(provider) =
+            crate::gateway::handle::main_provider(&self.config, Some(&self.gateway))
+        else {
+            // build_provider logged the cause via tracing.
+            self.state.onboarding.error = Some("Failed to initialize provider — see log");
+            return;
+        };
+
+        // Swap in a fresh main conversation carrying the provider —
+        // safe, the current one has no messages yet.
+        self.state.conversations = conversation::Conversations::new(
+            conversation::Conversation::fresh_main(Some(provider)),
+        );
+        self.state.status_message = status.to_string();
+        self.state.view = View::Chat;
+    }
+
+    /// Окно ждёт вход минутами: задача в фоне, итог приходит событием.
+    fn start_browser_login(&mut self) {
+        if !self.state.onboarding.start_browser_login() {
+            return;
+        }
+        let event_tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let result =
+                crate::provider::deepseek::login_in_browser(crate::provider::deepseek::LOGIN_WAIT)
+                    .await;
+            let _ = event_tx.send(AppEvent::BrowserLoginDone(result));
+        });
+    }
+
+    pub(in crate::app) fn on_browser_login(
+        &mut self,
+        result: Result<crate::provider::deepseek::BrowserLogin, String>,
+    ) {
+        // Пока окно было открыто, человек мог вставить токен руками.
+        if self.state.view != View::Onboarding {
+            return;
+        }
+        match result {
+            Ok(login) => {
+                self.state.onboarding.browser_login = false;
+                self.finish_onboarding(
+                    login.token,
+                    login.device_id,
+                    "Ready · logged in through the browser",
+                );
+            }
+            Err(reason) => {
+                tracing::warn!("browser login failed: {reason}");
+                self.state.onboarding.browser_login_failed(&reason);
+            }
+        }
     }
 
     /// Браузер и буфер обмена — внешние процессы, на цикле событий их не ждём.

@@ -85,6 +85,8 @@ pub struct OnboardingState {
     /// Итог фонового действия (открыть сайт, скопировать строку); живёт до
     /// следующей клавиши, как и `error`.
     pub info: Option<&'static str>,
+    /// Окно браузера открыто, ждём вход: второе окно не открываем.
+    pub browser_login: bool,
 }
 
 impl OnboardingState {
@@ -137,6 +139,39 @@ impl OnboardingState {
         } else {
             "deepseek-chat"
         }
+    }
+
+    /// Enter на пустом поле — вход через браузер; с вставленным токеном — сохранение.
+    pub fn wants_browser_login(&self) -> bool {
+        self.input.trim().is_empty()
+    }
+
+    /// Начать вход через браузер; `false`, если окно уже открыто.
+    pub fn start_browser_login(&mut self) -> bool {
+        if self.browser_login {
+            return false;
+        }
+        self.browser_login = true;
+        self.error = None;
+        self.info = Some("A browser window is open — log in to DeepSeek there");
+        true
+    }
+
+    /// Вход через браузер не удался: короткая причина и что делать дальше.
+    pub fn browser_login_failed(&mut self, reason: &str) {
+        self.browser_login = false;
+        self.info = None;
+        self.error = Some(if reason.contains("no Chrome") {
+            "No Chrome or Edge found — install one or paste the token by hand"
+        } else if reason.contains("no display") {
+            "No screen for a browser window — paste the token by hand"
+        } else if reason.contains("closed") {
+            "The browser window was closed — press Enter to try again"
+        } else if reason.contains("no login in") {
+            "Gave up waiting for the login — press Enter to try again"
+        } else {
+            "Browser login failed — see the log, or paste the token by hand"
+        });
     }
 
     /// Validate and return the token, or set the error and return None.
@@ -264,6 +299,28 @@ mod onboarding_tests {
         let mut s = OnboardingState::default();
         assert!(s.submit().is_none());
         assert!(s.error.is_some());
+    }
+
+    #[test]
+    fn enter_on_an_empty_field_logs_in_through_the_browser_once() {
+        let mut s = OnboardingState::default();
+        assert!(s.wants_browser_login());
+        assert!(s.start_browser_login());
+        assert!(!s.start_browser_login(), "a second window is not opened");
+        assert!(s.info.is_some());
+        s.insert('x');
+        assert!(!s.wants_browser_login(), "a pasted token is saved instead");
+    }
+
+    #[test]
+    fn a_failed_browser_login_says_what_to_do_next() {
+        let mut s = OnboardingState::default();
+        s.start_browser_login();
+        s.browser_login_failed("no Chrome, Edge or Chromium is installed");
+        assert!(!s.browser_login);
+        assert!(s.error.unwrap().contains("paste the token"));
+        s.browser_login_failed("the browser window was closed before logging in");
+        assert!(s.error.unwrap().contains("try again"));
     }
 
     #[test]

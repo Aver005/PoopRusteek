@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use session::SessionState;
 
+pub use browser::{BrowserLogin, LOGIN_WAIT, login as login_in_browser};
 pub use deletions::flush as flush_pending_deletions;
 
 pub struct DeepseekProvider {

@@ -1,5 +1,5 @@
-//! Проверка WAF через установленный Chrome, Edge или Chromium: окно сайта в своём
-//! профиле, cookie `aws-waf-token` забирается по DevTools. Браузер не поставляется.
+//! Установленный Chrome, Edge или Chromium в своём профиле: проверка WAF и вход
+//! в DeepSeek без F12. Всё забирается по DevTools; браузер не поставляется.
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -31,10 +31,40 @@ const PATH_NAMES: [&str; 8] = [
     "msedge",
 ];
 
+/// Столько ждём, пока человек войдёт: почта, код, капча.
+pub const LOGIN_WAIT: Duration = Duration::from_secs(10 * 60);
+/// Токен и устройство со страницы. Устройство — `deepseek-device-id:chat`.
+const READ_LOGIN: &str = r#"(() => {
+  let token = null;
+  try { token = JSON.parse(localStorage.getItem('userToken') || 'null')?.value || null; } catch (e) {}
+  return { token, device: localStorage.getItem('deepseek-device-id:chat'),
+    path: location.pathname, ready: document.readyState === 'complete' };
+})()"#;
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct WafCookie {
     pub value: String,
     pub expires: Option<SystemTime>,
+}
+
+/// Вход, снятый со страницы: то же, что раньше копировали из Local Storage.
+#[derive(Clone, PartialEq)]
+pub struct BrowserLogin {
+    pub token: String,
+    pub device_id: Option<String>,
+}
+
+impl std::fmt::Debug for BrowserLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserLogin")
+            .field("token", &format_args!("<{} chars>", self.token.len()))
+            .field("device_id", &self.device_id)
+            .finish()
+    }
+}
+
+fn profile_dir() -> PathBuf {
+    crate::config::Config::data_dir().join(PROFILE_DIR)
 }
 
 /// Открыть окно сайта и ждать новую cookie не дольше `wait`. `rejected` —
@@ -43,8 +73,7 @@ pub(super) async fn waf_cookie(
     rejected: Option<String>,
     wait: Duration,
 ) -> Result<WafCookie, String> {
-    let profile = crate::config::Config::data_dir().join(PROFILE_DIR);
-    waf_cookie_in(&profile, rejected, wait).await
+    waf_cookie_in(&profile_dir(), rejected, wait).await
 }
 
 async fn waf_cookie_in(
@@ -52,43 +81,9 @@ async fn waf_cookie_in(
     rejected: Option<String>,
     wait: Duration,
 ) -> Result<WafCookie, String> {
-    if !has_display() {
-        return Err("there is no display to open a browser window on".to_string());
-    }
-    let exe = find_browser().ok_or("no Chrome, Edge or Chromium is installed")?;
-    tokio::fs::create_dir_all(profile)
-        .await
-        .map_err(|e| format!("cannot create the browser profile: {e}"))?;
-    let port_file = profile.join("DevToolsActivePort");
-    let _ = tokio::fs::remove_file(&port_file).await;
-
-    let mut child = Command::new(&exe)
-        .args(launch_args(profile))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
-    crate::debug_log::log("waf.browser", format!("started {}", exe.display()));
-
-    let found = async {
-        let (port, path) = wait_for_endpoint(&port_file, &mut child).await?;
-        let mut devtools = DevTools::connect(port, &path).await?;
-        let found = devtools
-            .wait_cookie(rejected.as_deref(), wait, &mut child)
-            .await;
-        let _ = devtools.call("Browser.close", json!({})).await;
-        found
-    }
-    .await;
-    // Окно закрывается при любом исходе: не закрылось само — добиваем.
-    if tokio::time::timeout(Duration::from_secs(3), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-    }
+    let mut window = Window::open(profile).await?;
+    let found = window.wait_cookie(rejected.as_deref(), wait).await;
+    window.close().await;
     crate::debug_log::log(
         "waf.browser",
         match &found {
@@ -97,6 +92,185 @@ async fn waf_cookie_in(
         },
     );
     found
+}
+
+/// Открыть chat.deepseek.com и дождаться, пока человек войдёт. Профиль общий с
+/// проверкой WAF: вошедший однажды при следующем разе не вводит ничего.
+pub async fn login(wait: Duration) -> Result<BrowserLogin, String> {
+    let mut window = Window::open(&profile_dir()).await?;
+    let found = window.wait_login(wait).await;
+    window.close().await;
+    crate::debug_log::log(
+        "login.browser",
+        match &found {
+            Ok(login) => format!("logged in, device={}", login.device_id.is_some()),
+            Err(reason) => format!("no login: {reason}"),
+        },
+    );
+    found
+}
+
+/// Окно браузера с подключённым DevTools. Закрывается `close`, а при панике —
+/// `kill_on_drop` процесса.
+struct Window {
+    child: Child,
+    devtools: DevTools,
+}
+
+impl Window {
+    async fn open(profile: &Path) -> Result<Self, String> {
+        if !has_display() {
+            return Err("there is no display to open a browser window on".to_string());
+        }
+        let exe = find_browser().ok_or("no Chrome, Edge or Chromium is installed")?;
+        tokio::fs::create_dir_all(profile)
+            .await
+            .map_err(|e| format!("cannot create the browser profile: {e}"))?;
+        let port_file = profile.join("DevToolsActivePort");
+        let _ = tokio::fs::remove_file(&port_file).await;
+        let mut child = Command::new(&exe)
+            .args(launch_args(profile))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+        crate::debug_log::log("browser", format!("started {}", exe.display()));
+        let (port, path) = wait_for_endpoint(&port_file, &mut child).await?;
+        let devtools = DevTools::connect(port, &path).await?;
+        Ok(Self { child, devtools })
+    }
+
+    /// Окно закрывается при любом исходе: не закрылось само — добиваем.
+    async fn close(mut self) {
+        let _ = self.devtools.call("Browser.close", json!({})).await;
+        if tokio::time::timeout(Duration::from_secs(3), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+        }
+    }
+
+    fn closed_by_user(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
+    async fn wait_cookie(
+        &mut self,
+        rejected: Option<&str>,
+        wait: Duration,
+    ) -> Result<WafCookie, String> {
+        let started = Instant::now();
+        loop {
+            let cookies = self.devtools.call("Storage.getCookies", json!({})).await?;
+            if let Some(cookie) = pick_cookie(&cookies, rejected) {
+                return Ok(cookie);
+            }
+            if self.closed_by_user() {
+                return Err("the browser window was closed before the check passed".to_string());
+            }
+            if started.elapsed() > wait {
+                return Err(format!("the check did not pass in {} s", wait.as_secs()));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Токен берётся, когда страница ушла со входа и показала его дважды подряд:
+    /// протухший сайт успевает стереть или увести на `/sign_in`.
+    async fn wait_login(&mut self, wait: Duration) -> Result<BrowserLogin, String> {
+        let started = Instant::now();
+        let mut session: Option<String> = None;
+        let mut seen: Option<BrowserLogin> = None;
+        loop {
+            let login = self.read_login(&mut session).await;
+            if let (Some(now), Some(before)) = (&login, &seen)
+                && now == before
+            {
+                return Ok(now.clone());
+            }
+            seen = login;
+            if self.closed_by_user() {
+                return Err("the browser window was closed before logging in".to_string());
+            }
+            if started.elapsed() > wait {
+                return Err(format!("no login in {} minutes", wait.as_secs() / 60));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    async fn read_login(&mut self, session: &mut Option<String>) -> Option<BrowserLogin> {
+        if session.is_none() {
+            let targets = self
+                .devtools
+                .call("Target.getTargets", json!({}))
+                .await
+                .ok()?;
+            let target = site_page(&targets)?;
+            let params = json!({ "targetId": target, "flatten": true });
+            let attached = self
+                .devtools
+                .call("Target.attachToTarget", params)
+                .await
+                .ok()?;
+            *session = Some(attached["sessionId"].as_str()?.to_string());
+        }
+        let id = session.clone()?;
+        let params = json!({ "expression": READ_LOGIN, "returnByValue": true });
+        match self
+            .devtools
+            .call_in(Some(&id), "Runtime.evaluate", params)
+            .await
+        {
+            Ok(result) => parse_login(&result),
+            // Страницу закрыли или подменили: на следующем шаге подключимся заново.
+            Err(_) => {
+                *session = None;
+                None
+            }
+        }
+    }
+}
+
+/// Вкладка сайта среди целей DevTools.
+fn site_page(targets: &Value) -> Option<String> {
+    targets["targetInfos"]
+        .as_array()?
+        .iter()
+        .find_map(|target| {
+            let page = target["type"].as_str() == Some("page")
+                && target["url"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with(SITE));
+            page.then(|| target["targetId"].as_str().map(str::to_string))?
+        })
+}
+
+/// Ответ `Runtime.evaluate` на `READ_LOGIN`. Пока страница на входе — `None`.
+fn parse_login(result: &Value) -> Option<BrowserLogin> {
+    let value = &result["result"]["value"];
+    let path = value["path"].as_str().unwrap_or("/");
+    let signing_in = ["/sign_in", "/sign_up", "/login"]
+        .iter()
+        .any(|prefix| path.starts_with(prefix));
+    if signing_in || value["ready"].as_bool() != Some(true) {
+        return None;
+    }
+    let token = value["token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace))?;
+    let device_id = value["device"]
+        .as_str()
+        .map(|device| device.trim().trim_matches('"').to_string())
+        .filter(|device| !device.is_empty());
+    Some(BrowserLogin {
+        token: token.to_string(),
+        device_id,
+    })
 }
 
 fn launch_args(profile: &Path) -> Vec<String> {
@@ -224,9 +398,22 @@ impl DevTools {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_in(None, method, params).await
+    }
+
+    /// Вызов в сессии вкладки (`Target.attachToTarget` с `flatten`) или браузера.
+    async fn call_in(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
-        let request = json!({ "id": id, "method": method, "params": params });
+        let mut request = json!({ "id": id, "method": method, "params": params });
+        if let Some(session) = session {
+            request["sessionId"] = json!(session);
+        }
         self.socket
             .send(Message::text(request.to_string()))
             .await
@@ -250,28 +437,6 @@ impl DevTools {
         match reply.get("error") {
             Some(error) => Err(format!("DevTools {method}: {error}")),
             None => Ok(reply["result"].clone()),
-        }
-    }
-
-    async fn wait_cookie(
-        &mut self,
-        rejected: Option<&str>,
-        wait: Duration,
-        child: &mut Child,
-    ) -> Result<WafCookie, String> {
-        let started = Instant::now();
-        loop {
-            let cookies = self.call("Storage.getCookies", json!({})).await?;
-            if let Some(cookie) = pick_cookie(&cookies, rejected) {
-                return Ok(cookie);
-            }
-            if let Ok(Some(_)) = child.try_wait() {
-                return Err("the browser window was closed before the check passed".to_string());
-            }
-            if started.elapsed() > wait {
-                return Err(format!("the check did not pass in {} s", wait.as_secs()));
-            }
-            tokio::time::sleep(POLL).await;
         }
     }
 }
@@ -350,6 +515,65 @@ mod tests {
             .unwrap();
         assert_eq!(pick_cookie(&result, None).unwrap().value, "tok");
         server.await.unwrap();
+    }
+
+    fn evaluated(path: &str, ready: bool, token: Value, device: Value) -> Value {
+        json!({ "result": { "type": "object", "value": {
+            "token": token, "device": device, "path": path, "ready": ready
+        }}})
+    }
+
+    #[test]
+    fn the_login_is_taken_only_off_the_sign_in_page() {
+        let device = json!("3e7c1f4c-379c-4c02-9790-269adcb7b99f");
+        let login = parse_login(&evaluated(
+            "/a/chat/s/x",
+            true,
+            json!("tok"),
+            device.clone(),
+        ))
+        .expect("logged in");
+        assert_eq!(login.token, "tok");
+        assert_eq!(
+            login.device_id.as_deref(),
+            Some("3e7c1f4c-379c-4c02-9790-269adcb7b99f")
+        );
+        // Сайт держит старый токен и на странице входа.
+        assert_eq!(
+            parse_login(&evaluated("/sign_in", true, json!("old"), device.clone())),
+            None
+        );
+        assert_eq!(
+            parse_login(&evaluated("/", false, json!("tok"), device.clone())),
+            None
+        );
+        assert_eq!(
+            parse_login(&evaluated("/", true, Value::Null, device)),
+            None
+        );
+        let bare = parse_login(&evaluated("/", true, json!("tok"), Value::Null)).unwrap();
+        assert_eq!(bare.device_id, None);
+    }
+
+    #[test]
+    fn the_token_never_reaches_debug_output() {
+        let login = BrowserLogin {
+            token: "secret-token".to_string(),
+            device_id: None,
+        };
+        let shown = format!("{login:?}");
+        assert!(!shown.contains("secret"), "{shown}");
+    }
+
+    #[test]
+    fn the_site_tab_is_found_among_targets() {
+        let targets = json!({ "targetInfos": [
+            { "targetId": "w", "type": "service_worker", "url": "https://chat.deepseek.com/sw.js" },
+            { "targetId": "x", "type": "page", "url": "https://example.com/" },
+            { "targetId": "p", "type": "page", "url": "https://chat.deepseek.com/sign_in" },
+        ]});
+        assert_eq!(site_page(&targets).as_deref(), Some("p"));
+        assert_eq!(site_page(&json!({ "targetInfos": [] })), None);
     }
 
     /// Настоящий браузер и настоящий сайт, без входа в аккаунт: окно открывается

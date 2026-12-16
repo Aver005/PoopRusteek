@@ -1011,6 +1011,7 @@ impl App {
             AppEvent::OnboardingActionDone { action, ok } => {
                 self.state.onboarding.report(action, ok);
             }
+            AppEvent::BrowserLoginDone(result) => self.on_browser_login(result),
             AppEvent::CompactFinished {
                 conversation,
                 messages,

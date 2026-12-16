@@ -154,9 +154,14 @@ pub(super) fn render_onboarding(
 
     // ── 10. Footer hints ──────────────────────────────────────────
     let sep = |t: &'static str| Span::styled(t, Style::default().fg(theme.text_dim).bg(theme.bg));
+    let enter = if ob.wants_browser_login() {
+        " log in · "
+    } else {
+        " save · "
+    };
     let footer = Line::from(vec![
         key_span("Enter", theme),
-        sep(" save · "),
+        sep(enter),
         key_span("Ctrl+O", theme),
         sep(" site · "),
         key_span("Ctrl+Y", theme),
@@ -188,7 +193,7 @@ pub(super) fn render_onboarding(
 }
 
 /// Строк в панели шагов, с рамкой.
-const STEPS_H: u16 = 9;
+const STEPS_H: u16 = 11;
 
 /// Точки вместо символов токена: длина видна, значение нет.
 fn mask_token(text: &str) -> String {
@@ -220,6 +225,12 @@ fn token_steps(theme: &Theme) -> Vec<Line<'static>> {
     let text = |t: &'static str| Span::styled(t, Style::default().fg(theme.text_soft).bg(theme.bg));
     let dim = |t: &'static str| Span::styled(t, Style::default().fg(theme.text_dim).bg(theme.bg));
     vec![
+        Line::from(vec![
+            Span::styled(" ", Style::default().bg(theme.bg)),
+            key_span("Enter", theme),
+            text(" opens Chrome or Edge — just log in, no F12 needed"),
+        ]),
+        Line::from(dim(" Or get the token by hand:")),
         Line::from(vec![
             number(" 1. "),
             key_span("Ctrl+O", theme),
@@ -364,6 +375,19 @@ mod tests {
             ..OnboardingState::default()
         };
         assert!(screen(80, &ob).contains("Copied — paste it"));
+    }
+
+    #[test]
+    fn enter_logs_in_through_the_browser_until_a_token_is_typed() {
+        let empty = screen(80, &OnboardingState::default());
+        assert!(empty.contains("no F12 needed"), "{empty}");
+        assert!(empty.contains("Enter log in"), "{empty}");
+        let typed = OnboardingState {
+            input: "tok".to_string(),
+            cursor: 3,
+            ..OnboardingState::default()
+        };
+        assert!(screen(80, &typed).contains("Enter save"));
     }
 
     #[test]
