@@ -1,5 +1,14 @@
 # STATE
 > Live project snapshot. Update on every meaningful change.
+> **2026-12-16 (2) — DeepSeek: сверка с живым сайтом и запасной путь для WAF.**
+> Тело ответа как у сайта (`stream::CompletionBody`), `Referer` чата, `x-client-*`
+> на `hif`; проверка WAF через установленный браузер по DevTools
+> (`deepseek/waf.rs`, `deepseek/browser.rs`). Живьём не проверено. 2302 теста.
+> **2026-12-16 — DeepSeek: профиль Chrome и одна генерация на аккаунт.** Заголовки
+> как у Chrome 159 (`client::insert_browser`), семафор на токен
+> (`http::generation_gate`), отложенное удаление временных сессий
+> (`deepseek/deletions.rs`), мьют `biz_code 5` как `AccountBlocked`. Живьём не
+> проверено. 2288 тестов. `JOURNAL/2026-12-16-deepseek-profile.md`.
 > **2026-12-14 (5) — DeepSeek заблокировал аккаунт владельца на сутки** после
 > живых прогонов. Сервер привязывает вход к устройству (`x-device-id`), клиент без
 > него разлогинивает пользователя. Вариант А в коде, живьём не проверен —
