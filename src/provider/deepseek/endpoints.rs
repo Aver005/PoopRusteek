@@ -383,6 +383,8 @@ impl DeepseekProvider {
         headers.insert("x-thinking-enabled", HeaderValue::from_static("0"));
         headers.insert("x-model-type", HeaderValue::from_static("default"));
         headers.insert("x-file-size", HeaderValue::from(bytes.len() as u64));
+        // Проверку WAF проходит запрос PoW выше; здесь только её cookie.
+        super::waf::insert_cookie(&mut headers);
 
         // «Пульс» держит поток живым, поэтому заглохшая загрузка без своего
         // предела висела бы вечно: минута плюс секунда на каждые 256 КБ.
@@ -403,6 +405,10 @@ impl DeepseekProvider {
             .send()
             .await
             .map_err(crate::error::AppError::Http)?;
+        if let Some(check) = super::waf::check(response.status(), response.headers()) {
+            let reason = "the upload was stopped by the check; attach the file again";
+            return Err(super::waf::refusal(check, response.status(), reason));
+        }
         if !response.status().is_success() {
             return Err(
                 Self::read_error_response("file.upload", response, "File upload failed").await,

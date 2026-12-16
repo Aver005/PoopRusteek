@@ -230,15 +230,18 @@ impl DeepseekProvider {
     ) -> AppResult<Response> {
         let max_attempts = attempts_for(self.max_retries);
         let mut attempt = 0;
+        let mut waf_passed = false;
         let logged_body = body.map_or(Value::Null, |body| {
             serde_json::to_value(body).unwrap_or(Value::Null)
         });
         loop {
             self.enforce_rate_limit().await;
-            self.log_http_request(action, url, headers, &logged_body);
+            let mut headers = headers.clone();
+            let waf_cookie = super::waf::insert_cookie(&mut headers);
+            self.log_http_request(action, url, &headers, &logged_body);
             let request = match body {
-                Some(body) => self.client.post(url).json(body).headers(headers.clone()),
-                None => self.client.get(url).headers(same_origin_get(headers)),
+                Some(body) => self.client.post(url).json(body).headers(headers),
+                None => self.client.get(url).headers(same_origin_get(&headers)),
             };
             let last_try = attempt + 1 >= max_attempts;
             match request.send().await {
@@ -251,6 +254,20 @@ impl DeepseekProvider {
                             Self::headers_to_debug_json(response.headers())
                         ),
                     );
+                    if let Some(check) = super::waf::check(status, response.headers()) {
+                        // WAF стоит перед API: запрос до сервера не дошёл, повтор безопасен.
+                        if waf_passed {
+                            let reason =
+                                super::waf::give_up("the cookie from the browser was not accepted");
+                            return Err(super::waf::refusal(check, status, &reason));
+                        }
+                        debug_log::log(action, format!("waf {check:?}: opening the browser"));
+                        super::waf::solve(check, waf_cookie)
+                            .await
+                            .map_err(|reason| super::waf::refusal(check, status, &reason))?;
+                        waf_passed = true;
+                        continue;
+                    }
                     let retry = match status {
                         // Отправку с PoW повторяет вызывающий, с новым решением:
                         // заголовок мог протухнуть, пока ждали `Retry-After`.
@@ -659,6 +676,50 @@ mod tests {
         assert!(
             request.contains("accept-encoding: gzip, deflate, br, zstd\r\n"),
             "{request}"
+        );
+    }
+
+    /// Проверка WAF не уходит в повторы и не отдаётся вызывающему как успех `202`.
+    /// Окно браузера на перерыве: тест не открывает его.
+    #[tokio::test]
+    async fn a_waf_challenge_becomes_an_account_refusal() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        super::super::waf::give_up("test: no browser here");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            let reply = "HTTP/1.1 202 Accepted\r\nx-amzn-waf-action: challenge\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let provider =
+            super::super::DeepseekProvider::new(&crate::config::ProviderConfig::default(), 0, 0, 3)
+                .unwrap();
+        let headers = provider.auth_headers().unwrap();
+        let error = provider
+            .send_json_request(
+                "test.waf",
+                &format!("http://{addr}/api"),
+                &headers,
+                &serde_json::json!({}),
+                super::Resend::Safe,
+            )
+            .await
+            .expect_err("a WAF check is not a success");
+        server.await.unwrap();
+        let crate::error::AppError::Upstream(failure) = error else {
+            panic!("an upstream failure, got {error}");
+        };
+        assert_eq!(
+            failure.class,
+            crate::provider::failure::FailureClass::AccountBlocked
+        );
+        assert!(
+            failure.message.contains("test: no browser here"),
+            "{}",
+            failure.message
         );
     }
 

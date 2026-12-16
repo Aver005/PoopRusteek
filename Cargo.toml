@@ -38,6 +38,8 @@ reqwest = { version = "0.13", features = ["json", "stream", "cookies", "rustls",
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
+# DevTools установленного браузера: cookie проверки WAF для DeepSeek. Только ws:// на localhost.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

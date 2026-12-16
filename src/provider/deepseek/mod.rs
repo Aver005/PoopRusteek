@@ -11,11 +11,13 @@
 //!   backoff, generic JSON/GET request senders, rate limiting).
 //! - `session`: server-side chat session lifecycle (create/ensure/mark).
 //! - `deletions`: deferred, batched deletion of ephemeral remote sessions.
+//! - `waf` / `browser`: passing the AWS WAF check through an installed browser.
 //! - `stream`: request-body building and SSE event parsing helpers.
 //! - `endpoints`: the full reverse-engineered REST surface, including the
 //!   large `#[expect(dead_code)]` collection of wrappers kept for parity with
 //!   the upstream API but not yet driven by this TUI.
 mod attachments;
+mod browser;
 mod client;
 mod deletions;
 mod endpoints;
@@ -24,6 +26,7 @@ mod http;
 pub mod mode;
 mod session;
 mod stream;
+mod waf;
 
 use super::*;
 use crate::config::ProviderConfig;
