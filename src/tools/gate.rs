@@ -1,29 +1,59 @@
-//! Какие инструменты доступны ходу: режим плана и список своего агента.
+//! Какие инструменты доступны ходу: режим плана, список своего агента и
+//! права из профиля пользователя.
 
 use std::sync::Arc;
 
 /// Инструменты, которые сами меняют файлы. В режиме плана их нет.
 const WRITE_TOOLS: [&str; 2] = ["write", "edit"];
+/// Команды оболочки и управление фоновыми процессами.
+const SHELL_TOOLS: [&str; 6] = [
+    "bash",
+    "powershell",
+    "shell_output",
+    "shell_kill",
+    "shell_list",
+    "shell_input",
+];
+/// Профиль меняет права и тон: человек видит каждую такую запись.
+pub const PROFILE_TOOL: &str = "apply_profile";
 
 const PLAN_NOTE: &str = "PLAN MODE is on. Investigate and design only: do not create, edit or delete files, and do not run commands that change anything (installs, writes, git commits, migrations). The write and edit tools are disabled, and every shell command is shown to the user before it runs. End the turn with a concrete step-by-step plan; the user switches plan mode off to have it carried out.";
+const NO_SHELL_NOTE: &str = "The user turned shell commands off in their profile: the bash/powershell tools are refused. Do not run commands; if one is really needed, tell the user what to run and why.";
+
+/// Ограничения из профиля пользователя. Применяет приложение, а не промпт.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub no_shell: bool,
+    /// Запись файла подтверждается всегда, белый список не действует.
+    pub confirm_writes: bool,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ToolGate {
     pub plan: bool,
     /// `None` — все инструменты. MCP указывается полным именем или `mcp__<сервер>`.
     pub only: Option<Arc<[String]>>,
+    pub limits: Limits,
 }
 
 impl ToolGate {
     pub fn plan(plan: bool) -> Self {
-        Self { plan, only: None }
+        Self {
+            plan,
+            ..Self::default()
+        }
     }
 
-    /// Тот же запрет плана, но со списком своего агента.
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Тот же запрет плана и права профиля, но со списком своего агента.
     pub fn with_only(&self, only: Vec<String>) -> Self {
         Self {
-            plan: self.plan,
             only: Some(only.into()),
+            ..self.clone()
         }
     }
 
@@ -31,6 +61,11 @@ impl ToolGate {
         if self.plan && WRITE_TOOLS.contains(&name) {
             return Some(format!(
                 "'{name}' is disabled in plan mode: nothing may be changed until the user switches plan mode off. Describe the change in your plan instead."
+            ));
+        }
+        if self.limits.no_shell && SHELL_TOOLS.contains(&name) {
+            return Some(format!(
+                "'{name}' is turned off: the user does not allow shell commands (their profile, /profile). Tell the user what to run instead."
             ));
         }
         let only = self.only.as_ref()?;
@@ -47,9 +82,12 @@ impl ToolGate {
         self.refusal(name).is_none()
     }
 
-    /// Строже ли обычного подтверждение команд: в плане белый список не действует.
-    pub fn always_ask_shell(&self) -> bool {
-        self.plan
+    /// Спрашивать человека, даже если инструмент в белом списке: команды в плане,
+    /// запись файлов по профилю и сам профиль.
+    pub fn always_ask(&self, name: &str) -> bool {
+        (self.plan && matches!(name, "bash" | "powershell"))
+            || (self.limits.confirm_writes && WRITE_TOOLS.contains(&name))
+            || name == PROFILE_TOOL
     }
 
     /// Системный промпт с пояснением ограничений для модели.
@@ -64,6 +102,10 @@ impl ToolGate {
         if self.plan {
             out.push_str("\n\n");
             out.push_str(PLAN_NOTE);
+        }
+        if self.limits.no_shell {
+            out.push_str("\n\n");
+            out.push_str(NO_SHELL_NOTE);
         }
         out
     }
@@ -100,8 +142,47 @@ mod tests {
         let gate = ToolGate::plan(true);
         assert!(!gate.allows("write") && !gate.allows("edit"));
         assert!(gate.allows("read_file") && gate.allows("bash") && gate.allows("grep"));
-        assert!(gate.always_ask_shell());
+        assert!(gate.always_ask("bash") && !gate.always_ask("read_file"));
         assert!(gate.decorate("base").contains("PLAN MODE"));
+    }
+
+    #[test]
+    fn a_profile_without_shell_refuses_commands_and_background_jobs() {
+        let gate = ToolGate::default().with_limits(Limits {
+            no_shell: true,
+            confirm_writes: false,
+        });
+        for name in ["bash", "powershell", "shell_output", "shell_kill"] {
+            assert!(!gate.allows(name), "{name}");
+        }
+        assert!(gate.allows("write") && gate.allows("read_file"));
+        assert!(gate.decorate("base").contains("turned shell commands off"));
+    }
+
+    #[test]
+    fn confirm_writes_asks_for_every_write_and_the_profile_always_asks() {
+        let gate = ToolGate::default().with_limits(Limits {
+            no_shell: false,
+            confirm_writes: true,
+        });
+        assert!(gate.always_ask("write") && gate.always_ask("edit"));
+        assert!(!gate.always_ask("bash"));
+        assert!(ToolGate::default().always_ask(PROFILE_TOOL));
+        assert!(!ToolGate::default().always_ask("write"));
+    }
+
+    /// Свой агент сужает список, но права профиля не теряет.
+    #[test]
+    fn an_agent_list_keeps_the_profile_limits() {
+        let limits = Limits {
+            no_shell: true,
+            confirm_writes: true,
+        };
+        let gate = ToolGate::default()
+            .with_limits(limits)
+            .with_only(vec!["bash".into(), "write".into()]);
+        assert!(!gate.allows("bash"));
+        assert!(gate.always_ask("write"));
     }
 
     #[test]

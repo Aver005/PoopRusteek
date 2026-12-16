@@ -86,7 +86,11 @@ impl App {
         self.state.conversations = conversation::Conversations::new(
             conversation::Conversation::fresh_main(Some(provider)),
         );
-        self.state.status_message = status.to_string();
+        self.state.status_message = if self.state.profile.has_profile() {
+            status.to_string()
+        } else {
+            format!("{status} · /onboarding tunes the agent to you")
+        };
         self.state.view = View::Chat;
     }
 

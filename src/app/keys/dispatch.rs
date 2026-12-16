@@ -166,7 +166,8 @@ impl App {
             CommandResult::SpawnAgent(prompt) => {
                 let parent = self.state.conversations.focused_id();
                 let label: String = prompt.chars().take(40).collect();
-                let gate = crate::tools::gate::ToolGate::plan(self.state.focused().plan_mode);
+                let gate = crate::tools::gate::ToolGate::plan(self.state.focused().plan_mode)
+                    .with_limits(self.state.profile.permissions().limits());
                 self.spawn_sub_agent(parent, label, prompt, None, gate)
                     .await?;
             }

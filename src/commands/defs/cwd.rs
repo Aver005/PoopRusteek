@@ -42,6 +42,8 @@ impl Command for CwdCommand {
                     if let Some(notice) = crate::app::reload_instructions(state, config) {
                         state.push_ui_system(&notice);
                     }
+                    // И свой проектный профиль.
+                    crate::app::reload_profile(state);
                     // Проектный слой конфига зависит от папки: читаем его заново.
                     CommandResult::ReloadConfig
                 }

@@ -168,7 +168,7 @@ fn compose(found: Vec<(bool, Instructions)>, max_bytes: usize) -> Loaded {
 
 /// Метка конверта. Не криптография — задача лишь в том, чтобы автор файла не
 /// мог её угадать заранее и подделать границу.
-fn nonce() -> String {
+pub(crate) fn nonce() -> String {
     use std::hash::{BuildHasher, RandomState};
     format!("{:016x}", RandomState::new().hash_one(std::process::id()))
 }

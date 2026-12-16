@@ -26,6 +26,8 @@ pub struct PromptInputs<'a> {
     pub workspace: &'a str,
     /// Секция из `AGENTS.md` рабочей папки; пустая строка, если её нет.
     pub project_instructions: &'a str,
+    /// Секция профиля пользователя; пустая, если профиля нет.
+    pub profile: &'a str,
     /// Провайдер получает инструменты полем API (`LLMProvider::native_tools`):
     /// формат `<tool_use>` и список инструментов в промпте тогда лишние.
     pub native_tools: bool,
@@ -41,6 +43,7 @@ pub async fn build(input: PromptInputs<'_>) -> String {
         mcp_schema_mode,
         workspace,
         project_instructions,
+        profile,
         native_tools,
     } = input;
     let user = std::env::var("USERNAME")
@@ -88,10 +91,11 @@ pub async fn build(input: PromptInputs<'_>) -> String {
     // Инструкции проекта идут последними: recency работает на правила проекта,
     // а абсолютные правила пере-заякорены внутри самой секции.
     let assembled = format!(
-        "{}\n\n{}{}{}",
+        "{}\n\n{}{}{}{}",
         base_prompt.trim(),
         tools_prompt.trim(),
         skills_section,
+        profile,
         project_instructions
     );
     // Prompt-size telemetry: every DeepSeek session pays this up front as
@@ -99,12 +103,13 @@ pub async fn build(input: PromptInputs<'_>) -> String {
     crate::debug_log::log(
         "system_prompt.assembled",
         format!(
-            "bytes: base={} tools={} builtin_defs={} mcp={} skills={} instructions={} total={}",
+            "bytes: base={} tools={} builtin_defs={} mcp={} skills={} profile={} instructions={} total={}",
             base_prompt.len(),
             tools_prompt.len(),
             builtin_section.len(),
             mcp_section.len(),
             skills_section.len(),
+            profile.len(),
             project_instructions.len(),
             assembled.len()
         ),
@@ -211,6 +216,7 @@ mod tests {
             mcp_schema_mode: McpSchemaMode::default(),
             workspace: "/work",
             project_instructions: "",
+            profile: "",
             native_tools,
         })
         .await

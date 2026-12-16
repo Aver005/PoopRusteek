@@ -394,6 +394,10 @@ pub struct AppState {
     /// правил. Кэш: собирается при старте, на `/cwd` и по `/instructions
     /// reload`, а не на каждый ход (инвариант 1).
     pub instructions_section: String,
+    /// Профиль пользователя и его секция промпта. Кэш, как у правил: старт,
+    /// `/cwd`, `/profile` и запись `apply_profile`.
+    pub profile: crate::profile::Loaded,
+    pub profile_section: String,
     /// Боковая панель: `None` — по ширине окна (с `SIDEBAR_AUTO_COLS` колонок
     /// включена), `Some` — решение человека (`Ctrl+B`, `/panel`, `[ui] panel`).
     pub show_stats_panel: Option<bool>,
@@ -412,6 +416,20 @@ pub struct AppState {
     /// Context window the provider reported, 0 while unknown. Config wins over
     /// it — see `context::ContextBudget::learn_provider_window`.
     pub provider_context_window: u32,
+}
+
+/// Предложение настройки, пока профиля нет: строкой статуса, не сообщением в чат.
+pub const ONBOARDING_HINT: &str = "Ready · new here? /onboarding tunes the agent to you";
+
+/// Перечитать профиль пользователя в кэш состояния.
+pub fn reload_profile(state: &mut AppState) {
+    let paths = crate::profile::Paths::current(std::path::Path::new(&state.workspace_path));
+    let loaded = crate::profile::Loaded::load(paths);
+    for error in &loaded.errors {
+        tracing::warn!("profile: {error}");
+    }
+    state.profile_section = loaded.section();
+    state.profile = loaded;
 }
 
 /// Перечитать правила проекта в кэш состояния и вернуть строку для человека.
@@ -497,6 +515,8 @@ impl AppState {
             themes: themes::ThemesViewState::default(),
             workspace_path: String::new(),
             instructions_section: String::new(),
+            profile: crate::profile::Loaded::default(),
+            profile_section: String::new(),
             show_stats_panel: None,
             attached_files: Vec::new(),
             goal: goal::GoalState::default(),
@@ -635,12 +655,18 @@ impl App {
         // В статус-строку, а не в чат: сообщение в буфере оставило бы его
         // непустым и подменило домашний экран на каждом запуске.
         let instructions_notice = reload_instructions(&mut state, &config);
+        reload_profile(&mut state);
         if has_provider {
             // Правила проекта и перенос whitelist важнее «Ready»: и то, и
             // другое произошло молча, а знать об этом человеку надо.
+            let ready = if state.profile.has_profile() {
+                "Ready"
+            } else {
+                ONBOARDING_HINT
+            };
             state.status_message = whitelist_notice
                 .or(instructions_notice)
-                .unwrap_or_else(|| "Ready".to_string());
+                .unwrap_or_else(|| ready.to_string());
         } else if let Some(problem) = config.startup_problem() {
             // Файл или хранилище не прочитались: это не «первый запуск». Онбординг поверх
             // заставил бы вводить токен заново и затёр бы то, что лежит на диске.
@@ -1266,6 +1292,13 @@ impl App {
         };
         let background = conversation.is_background_kind();
         let end = reduce::apply(conversation, &event);
+        // Профиль записан: права и секция промпта — со следующего хода.
+        if let AgentEvent::Message(message) = &event
+            && message.name.as_deref() == Some(crate::tools::gate::PROFILE_TOOL)
+            && !message.tool_error
+        {
+            reload_profile(&mut self.state);
+        }
 
         // Фоновый ход не перебивает строку, которую читают для чата на экране.
         if focused
@@ -1415,7 +1448,8 @@ impl App {
             return Ok(());
         };
         let session_id = target.session_id.clone();
-        let gate = crate::tools::gate::ToolGate::plan(target.plan_mode);
+        let gate = crate::tools::gate::ToolGate::plan(target.plan_mode)
+            .with_limits(self.state.profile.permissions().limits());
         let messages: Vec<ChatMessage> = target
             .messages
             .iter()
@@ -1584,6 +1618,7 @@ impl App {
             mcp_schema_mode: self.config.effective_mcp_schema_mode(),
             workspace: &self.state.workspace_path,
             project_instructions: &self.state.instructions_section,
+            profile: &self.state.profile_section,
             native_tools,
         }
     }
@@ -1598,6 +1633,7 @@ impl App {
         // `/wipe` сносит и папку глобальных правил, так что кэш секции после
         // него описывает уже несуществующие файлы.
         self.state.instructions_section.clear();
+        reload_profile(&mut self.state);
         self.state.scroll_offset = 0;
         self.state.input.buffer.clear();
         self.state.input.cursor = 0;

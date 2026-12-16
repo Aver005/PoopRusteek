@@ -4,6 +4,7 @@ pub mod gate;
 pub mod glob;
 pub mod grep;
 pub mod history_search;
+pub mod profile;
 pub mod question;
 pub mod read_file;
 pub mod registry;
@@ -133,6 +134,7 @@ pub fn approval_preview(name: &str, arguments: &Value) -> String {
             );
             out
         }
+        gate::PROFILE_TOOL => profile::preview(arguments),
         _ => serde_json::to_string_pretty(arguments).unwrap_or_else(|_| arguments.to_string()),
     }
 }

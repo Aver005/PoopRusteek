@@ -48,6 +48,7 @@ impl ToolRegistry {
         self.register(Arc::new(edit::WriteTool));
         self.register(Arc::new(timer::TimerTool));
         self.register(Arc::new(todo::TodoTool));
+        self.register(Arc::new(profile::ApplyProfileTool));
     }
 
     /// Общий хэндл на хранилище таймеров: его читает и тик приложения,
@@ -175,6 +176,7 @@ mod tests {
     /// case (Windows: both shells + the skill tool; the semantic pair adds
     /// ~1.5 KB more at runtime). Bump only deliberately.
     /// 2026-12-14: 10 000 → 12 000 за `grep`, `glob`, `web_fetch` (~1.8 КБ).
+    /// 2026-12-16: 12 000 → 12 500 за `apply_profile` (~500 байт, 12 347 итого).
     #[test]
     fn builtin_tool_definitions_stay_within_byte_budget() {
         let registry = ToolRegistry::new();
@@ -188,8 +190,8 @@ mod tests {
             })
             .sum();
         assert!(
-            total < 12_000,
-            "formatted builtin tool definitions grew to {total} bytes (budget 12000)"
+            total < 12_500,
+            "formatted builtin tool definitions grew to {total} bytes (budget 12500)"
         );
     }
 }

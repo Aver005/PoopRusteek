@@ -20,6 +20,7 @@ mod instructions;
 mod keyboard;
 mod logging;
 mod mcp;
+mod profile;
 mod prompts;
 mod provider;
 mod safe_write;

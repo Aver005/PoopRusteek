@@ -153,7 +153,7 @@ impl App {
             question.clone(),
             question.clone(),
             None,
-            ToolGate::default(),
+            ToolGate::default().with_limits(self.state.profile.permissions().limits()),
         )
         .await?;
         self.state

@@ -434,8 +434,8 @@ async fn run_generic_tool(call: ParsedToolCall, ctx: &ToolExecContext<'_>) -> To
     if person && ctx.unattended {
         return ToolOutcome::failed(UNATTENDED_FOREIGN_CALL);
     }
-    // В режиме плана команду видит человек, даже если она в белом списке.
-    let always = person || (ctx.gate.always_ask_shell() && is_shell_tool(&call.name));
+    // Белый список не действует: команды в плане, запись по профилю, сам профиль.
+    let always = person || ctx.gate.always_ask(&call.name);
     if (needs_approval || always) && !ask_person(&call, ctx, always).await {
         return ToolOutcome::failed(DENIED_BY_USER);
     }

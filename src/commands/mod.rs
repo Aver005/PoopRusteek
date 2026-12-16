@@ -389,6 +389,8 @@ impl CommandRegistry {
         self.register(Box::new(defs::doctor::DoctorCommand));
         self.register(Box::new(defs::update::UpdateCommand));
         self.register(Box::new(defs::update::AutoUpdateCommand));
+        self.register(Box::new(defs::profile::ProfileCommand));
+        self.register(Box::new(defs::profile::OnboardingCommand));
 
         // Registered last so its own entry is included in the generated list.
         let help = Box::new(defs::help::HelpCommand::new(self.help_entries()));

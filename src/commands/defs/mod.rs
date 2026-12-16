@@ -24,6 +24,7 @@ pub mod mcp;
 pub mod models;
 pub mod pin;
 pub mod plan;
+pub mod profile;
 pub mod provider_models;
 pub mod providers;
 pub mod ps;

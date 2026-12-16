@@ -90,7 +90,8 @@ mod tests {
     async fn assembled_system_prompt_stays_within_byte_budget() {
         use crate::app::system_prompt::{PromptInputs, build};
         // 18 871 байт на 2026-12-14 плюс около 10% запаса.
-        const BUDGET: usize = 21_000;
+        // 2026-12-16: 21 000 → 22 000 за `apply_profile` (~500 байт, 21 508 итого).
+        const BUDGET: usize = 22_000;
         let prompts = load_prompt_files();
         let tools = crate::tools::registry::ToolRegistry::new();
         let mcp = tokio::sync::Mutex::new(crate::mcp::MCPManager::new());
@@ -103,6 +104,7 @@ mod tests {
             mcp_schema_mode: Default::default(),
             workspace: "/work",
             project_instructions: "",
+            profile: "",
             native_tools: false,
         })
         .await;
