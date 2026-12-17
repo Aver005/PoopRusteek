@@ -7,7 +7,7 @@ pub struct BypassCommand;
 
 const USAGE: &str = "/bypass [on|off]";
 
-pub const BYPASS_ON: &str = "⚠ Bypass ON — every tool runs without asking until restart. Plan-mode commands, profile-protected writes and profile changes still ask. /bypass off to stop.";
+pub const BYPASS_ON: &str = "⚠ Bypass ON — every tool call runs without asking until restart, including plan-mode commands, profile-protected writes and calls in foreign markup. /bypass off to stop.";
 
 impl Command for BypassCommand {
     fn name(&self) -> &str {

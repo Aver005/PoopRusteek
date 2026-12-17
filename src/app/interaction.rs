@@ -57,14 +57,14 @@ impl App {
         self.present_question(request, state);
     }
 
-    /// Правило белого списка, которое разрешает этот запрос. Вызов в чужой
-    /// разметке или с поправленным именем решает только человек.
+    /// Правило белого списка, которое разрешает этот запрос. Bypass снимает все
+    /// вопросы, `always_ask` тоже; без него такой вызов решает только человек.
     fn whitelisted(&self, request: &ToolApprovalRequest) -> Option<String> {
-        if request.always_ask {
-            return None;
-        }
         if self.state.bypass_approvals {
             return Some(format!("{} · bypass", request.tool_name));
+        }
+        if request.always_ask {
+            return None;
         }
         self.state
             .approved_tools
@@ -153,5 +153,42 @@ impl App {
             }
             self.present_next_interaction().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn test_app() -> App {
+        let mut config = crate::config::Config::default();
+        config.semantic.enabled = false;
+        config.update.auto = false;
+        App::new(config).await.expect("the app starts")
+    }
+
+    fn request(app: &App, always: bool) -> ToolApprovalRequest {
+        let conversation = app.state.conversations.focused_id();
+        ToolApprovalRequest::new(conversation, "bash".into(), "{}".into(), None)
+            .asking_always(always)
+    }
+
+    #[tokio::test]
+    async fn bypass_answers_every_request_even_the_always_ask_ones() {
+        let mut app = test_app().await;
+        app.state.bypass_approvals = true;
+        for always in [false, true] {
+            let asked = request(&app, always);
+            app.on_tool_approval_requested(asked.clone()).await;
+            assert!(asked.wait().await, "always_ask = {always}");
+            assert!(app.state.modal.is_none(), "always_ask = {always}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_bypass_an_always_ask_request_reaches_the_person() {
+        let mut app = test_app().await;
+        app.on_tool_approval_requested(request(&app, true)).await;
+        assert!(matches!(app.state.modal, Some(Modal::ToolApproval { .. })));
     }
 }

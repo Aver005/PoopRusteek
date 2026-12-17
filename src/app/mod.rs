@@ -371,7 +371,7 @@ pub struct AppState {
     /// Правила авто-одобрения. С областью, а не только с именем
     /// инструмента: см. `crate::whitelist`.
     pub approved_tools: crate::whitelist::Whitelist,
-    /// Режим без подтверждений до перезапуска; `always_ask` он не снимает.
+    /// Режим без подтверждений до перезапуска; снимает и `always_ask`.
     pub bypass_approvals: bool,
     /// The interaction currently on screen (tool approval / question)…
     pub pending_tool_approval: Option<ToolApprovalRequest>,
