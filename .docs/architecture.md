@@ -118,7 +118,7 @@ theme = "default"
 show_status_bar = true
 
 [agent]
-max_steps_per_turn = 256
+max_steps_per_turn = 2048
 max_tools_per_step = 10
 max_context_messages = 256
 ```

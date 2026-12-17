@@ -120,7 +120,7 @@
 
 ## CONFIG / DEFAULTS  (→ `reference/CONFIG.md`)
 
-- **Correct agent defaults**: `max_steps_per_turn = 256`, `max_tools_per_step = 10`, `max_context_messages = 256`. (Older memory wrongly said 25 / 50.)
+- **Correct agent defaults**: `max_steps_per_turn = 2048` (256 until 2026-12-17: a long refactor on a local Qwen hit it at 268 tool calls), `max_tools_per_step = 10`, `max_context_messages = 256`. (Older memory wrongly said 25 / 50.)
 - Paths use the `dirs` crate → platform-specific. Config = `{config_dir}/pooprusteek/config.toml`; data (sessions, history, mcp.json) = `{data_dir}/pooprusteek/`.
 - Sessions are JSON; ids are time-sortable (`{rfc3339}-{uuid8}`). History capped at 500.
 

@@ -616,7 +616,7 @@ pub struct AgentConfig {
 }
 
 fn default_agent_max_steps_per_turn() -> usize {
-    256
+    2048
 }
 
 fn default_agent_max_tools_per_step() -> usize {
@@ -1551,7 +1551,7 @@ mod tests {
         assert_eq!(parsed.provider.model, "deepseek-chat");
         assert_eq!(parsed.provider.temperature, 0.7);
         assert_eq!(parsed.provider.max_tokens, 4096);
-        assert_eq!(parsed.agent.max_steps_per_turn, 256);
+        assert_eq!(parsed.agent.max_steps_per_turn, 2048);
         assert_eq!(parsed.ui.theme, "default");
         assert_eq!(parsed.mcp.cache_ttl, 300);
     }
@@ -1580,7 +1580,7 @@ stream_idle_timeout_secs = 600
         // of [agent] instead of keeping the real defaults.
         let parsed: Config = toml::from_str("[agent]\nmax_retries = 3\n").unwrap();
         assert_eq!(parsed.agent.max_retries, 3);
-        assert_eq!(parsed.agent.max_steps_per_turn, 256);
+        assert_eq!(parsed.agent.max_steps_per_turn, 2048);
     }
 
     #[test]

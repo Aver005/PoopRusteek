@@ -91,7 +91,7 @@ The most intricate subsystem. Powers background + interactive shells.
 ## AGENT LOOP (`agent/runner.rs` `run_agent_loop` — шаги; `agent/tools_step.rs` — вызовы инструментов)
 
 ```
-for step in 0..max_steps:                       # default max_steps_per_turn = 256
+for step in 0..max_steps:                       # default max_steps_per_turn = 2048
   BeginAssistantMessage
   request = system_prompt + messages, stream=true
   provider.complete_stream(request, tx)

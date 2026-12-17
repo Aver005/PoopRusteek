@@ -70,7 +70,7 @@ to use the shell for file/git/search work.
 
 | | poopseek | pooprusteek |
 |---|---|---|
-| Max steps / turn | 256 (configurable; sidechat 6) | 256-ish (`config.agent.max_steps_per_turn`) |
+| Max steps / turn | 2048 (configurable; sidechat 6) | 256-ish (`config.agent.max_steps_per_turn`) |
 | Max tools / step | 10 (CLI override 24) | 10 (`max_tools_per_step`) |
 | Stream idle timeout | — | 120s (abort turn) |
 | Rate-limit retry | exp backoff 2→30s, 5 tries | configurable `/rate` + `/retry` (−1 = infinite) |

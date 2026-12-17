@@ -56,7 +56,7 @@ main ─ App (single tokio::select! loop @120ms; thin coordinator)
 - Tool calls are parsed from raw LLM text for DeepSeek and prompt-mode accounts; native tool calling exists for `/providers` entries with `tools = "native"`. See `reference/TOOLS.md`.
 - **`.memories/` is NOT read by the app.** `### LOCAL MEMORY` in the prompt is just a history label, unrelated.
 - Config: **`~/.pooprusteek/config.toml`** (shared) + optional `<repo>/.pooprusteek/config.toml`. Data: `dirs::data_local_dir()/pooprusteek`. Secrets: OS keyring. Details: `reference/CONFIG.md`.
-- Agent defaults: `max_steps_per_turn=256`, `max_tools_per_step=10` (NOT 25/50 — old memory was wrong).
+- Agent defaults: `max_steps_per_turn=2048` (256 until 2026-12-17), `max_tools_per_step=10` (NOT 25/50 — old memory was wrong).
 - Two run modes: TUI (default) and ACP server (`--acp`, JSON-RPC over stdio).
 - Verification baseline: `cargo build` + `cargo test --bin pooprusteek` + `cargo clippy --bin pooprusteek`.
 - Before accepting a branch: `git ls-files --others --ignored --exclude-standard -- src` — `.gitignore` once hid `src/cli/secrets.rs` and a whole track built only because the files were still on disk.
