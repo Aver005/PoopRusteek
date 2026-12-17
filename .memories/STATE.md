@@ -1,5 +1,13 @@
 # STATE
 > Live project snapshot. Update on every meaningful change.
+> **2026-12-17 — провайдеры, подтверждение, t/s.** Правка записи
+> `[[providers]]` по `e` (`provider_form.rs`), строка «+ Add a provider»;
+> окно подтверждения шире, с номерами и вариантом `Grant::Bypass`, `/bypass`;
+> t/s по потоку шага (`AgentEvent::Speed`), без работы инструментов. Окно
+> контекста: поле `context_window` у записи и аккаунта (главнее `[context]`),
+> иначе `provider/window_probe.rs` спрашивает сервер. TUI живьём не проверен.
+> 2338 тестов.
+> `JOURNAL/2026-12-17-providers-approval-speed.md`.
 > **2026-12-16 (3) — онбординг: вход через браузер, профиль, права.** Enter на
 > экране токена открывает Chrome/Edge и забирает токен с устройством по DevTools;
 > профиль `src/profile/` (глобальный + проектный с доверием), `/profile`,

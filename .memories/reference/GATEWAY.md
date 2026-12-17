@@ -25,7 +25,7 @@
 | Тип | Что это |
 |---|---|
 | `AccountId`, `RouteId` | стабильные идентификаторы; `id` аккаунта не меняется никогда, переименование правит только `label` |
-| `Account` | `id`, `label`, `provider`, `base_url`, `model`, `enabled`, `favorites`, `limits`, `tools`, `secret`, `api_key` (наследие), `home`, `direct_token`, `direct_token_ack` |
+| `Account` | `id`, `label`, `provider`, `base_url`, `model`, `enabled`, `favorites`, `limits`, `tools`, `secret`, `api_key` (наследие), `home`, `direct_token`, `direct_token_ack`, `context_window` (закреплённое окно, не меньше `MIN_CONTEXT_WINDOW`) |
 | `AccountProvider` | `deepseek-web` (встроенный web), `openai`, `anthropic`, `gemini`, `custom`, `cli:claude`, `cli:opencode`, `cli:codex` |
 | `Credential` | плоские поля `secret/api_key/home/direct_token`; отдельного `env` нет — переменные CLI выводятся из `home` (`CliTool::home_env_var`) |
 | `AccountLimits` | `soft_pct`, `hard_pct`, `budget_usd_month`, `requests_per_minute`, `max_concurrency` |
