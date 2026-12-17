@@ -672,10 +672,21 @@ impl LLMProvider for RoutedProvider {
         }
     }
 
-    async fn context_window(&self) -> Option<u32> {
+    async fn context_window(&self) -> Option<crate::provider::ContextWindow> {
+        use crate::provider::ContextWindow;
         let target = self.probable_target()?;
+        let pinned = self
+            .core
+            .config()
+            .accounts
+            .iter()
+            .find(|account| account.id == target.account)
+            .and_then(|account| account.context_window);
+        if let Some(tokens) = pinned {
+            return Some(ContextWindow::pinned(tokens));
+        }
         if let Some(known) = self.core.window_of(&target.account, &target.model) {
-            return Some(known);
+            return Some(ContextWindow::probed(known));
         }
         let backend = self
             .core
@@ -687,7 +698,7 @@ impl LLMProvider for RoutedProvider {
         let window = backend.context_window(&target.model).await?;
         self.core
             .learn_window(&target.account, &target.model, window);
-        Some(window)
+        Some(ContextWindow::probed(window))
     }
 
     fn keeps_server_side_history(&self) -> bool {

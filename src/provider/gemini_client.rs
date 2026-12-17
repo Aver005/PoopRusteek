@@ -30,6 +30,11 @@ pub struct GeminiStreamState {
 impl CompatProtocol for GeminiProtocol {
     const LOG_TAG: &'static str = "gemini";
 
+    /// `models.get` одной модели: в списке страницы и чужие модели.
+    fn window_url(base_url: &str, model: &str) -> String {
+        format!("{base_url}/models/{model}")
+    }
+
     fn completions_url(base_url: &str, model: &str, stream: bool) -> String {
         if stream {
             format!("{base_url}/models/{model}:streamGenerateContent?alt=sse")

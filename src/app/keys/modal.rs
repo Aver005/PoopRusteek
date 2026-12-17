@@ -34,7 +34,11 @@ pub(crate) fn approval_max_scroll(
 enum ApprovalKey {
     Approve,
     Deny,
-    ToggleAlways,
+    /// Соседний вариант разрешения: `true` — вперёд.
+    Cycle(bool),
+    /// Вариант по номеру в списке, с единицы.
+    Choose(usize),
+    Bypass,
     ScrollUp,
     ScrollDown,
 }
@@ -43,7 +47,12 @@ fn approval_key(code: KeyCode) -> Option<ApprovalKey> {
     match code {
         KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => Some(ApprovalKey::Approve),
         KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(ApprovalKey::Deny),
-        KeyCode::Char('a') | KeyCode::Char('A') => Some(ApprovalKey::ToggleAlways),
+        KeyCode::Char('a') | KeyCode::Char('A') | KeyCode::Tab | KeyCode::Right => {
+            Some(ApprovalKey::Cycle(true))
+        }
+        KeyCode::BackTab | KeyCode::Left => Some(ApprovalKey::Cycle(false)),
+        KeyCode::Char('b') | KeyCode::Char('B') => Some(ApprovalKey::Bypass),
+        KeyCode::Char(c @ '1'..='9') => Some(ApprovalKey::Choose(c as usize - '0' as usize)),
         KeyCode::Up => Some(ApprovalKey::ScrollUp),
         KeyCode::Down => Some(ApprovalKey::ScrollDown),
         _ => None,
@@ -80,18 +89,24 @@ impl App {
                 grant,
                 scope,
             } => {
-                match approval_key(key.code) {
+                let options = events::Grant::all(scope.is_some());
+                let (grant, scroll_offset) = match approval_key(key.code) {
                     Some(ApprovalKey::Approve) => {
                         // Правило записывается ровно то, что подписано на
                         // экране: узкое по умолчанию, широкое — только если
                         // человек сам до него дощёлкал.
                         let rule = match grant {
-                            events::Grant::Once => None,
+                            events::Grant::Once | events::Grant::Bypass => None,
                             events::Grant::Scope => scope
                                 .clone()
                                 .map(|s| crate::whitelist::Rule::scoped(&tool_name, s)),
                             events::Grant::Tool => Some(crate::whitelist::Rule::tool(&tool_name)),
                         };
+                        if grant == events::Grant::Bypass {
+                            self.state.bypass_approvals = true;
+                            self.state
+                                .push_ui_system(crate::commands::defs::bypass::BYPASS_ON);
+                        }
                         // Состояние обновляем только если запись удалась:
                         // иначе разрешение живёт до перезапуска и исчезает.
                         if let Some(rule) = rule {
@@ -105,6 +120,7 @@ impl App {
                         }
                         self.state.status_message = format!("Running {}", tool_name);
                         self.present_next_interaction().await;
+                        return Ok(false);
                     }
                     Some(ApprovalKey::Deny) => {
                         if let Some(request) = self.state.pending_tool_approval.take() {
@@ -112,27 +128,16 @@ impl App {
                         }
                         self.state.status_message = format!("Denied {}", tool_name);
                         self.present_next_interaction().await;
+                        return Ok(false);
                     }
-                    Some(ApprovalKey::ToggleAlways) => {
-                        self.state.modal = Some(Modal::ToolApproval {
-                            tool_name,
-                            arguments,
-                            origin,
-                            scroll_offset,
-                            grant: grant.next(scope.is_some()),
-                            scope,
-                        });
+                    Some(ApprovalKey::Cycle(forward)) => {
+                        (grant.step(scope.is_some(), forward), scroll_offset)
                     }
-                    Some(ApprovalKey::ScrollUp) => {
-                        self.state.modal = Some(Modal::ToolApproval {
-                            tool_name,
-                            arguments,
-                            origin,
-                            scroll_offset: scroll_offset.saturating_sub(3),
-                            grant,
-                            scope,
-                        });
+                    Some(ApprovalKey::Choose(n)) => {
+                        (options.get(n - 1).copied().unwrap_or(grant), scroll_offset)
                     }
+                    Some(ApprovalKey::Bypass) => (events::Grant::Bypass, scroll_offset),
+                    Some(ApprovalKey::ScrollUp) => (grant, scroll_offset.saturating_sub(3)),
                     Some(ApprovalKey::ScrollDown) => {
                         let max_scroll = approval_max_scroll(
                             &self.state,
@@ -141,26 +146,18 @@ impl App {
                             origin.as_deref(),
                             scope.as_ref(),
                         );
-                        self.state.modal = Some(Modal::ToolApproval {
-                            tool_name,
-                            arguments,
-                            origin,
-                            scroll_offset: (scroll_offset + 3).min(max_scroll),
-                            grant,
-                            scope,
-                        });
+                        (grant, (scroll_offset + 3).min(max_scroll))
                     }
-                    None => {
-                        self.state.modal = Some(Modal::ToolApproval {
-                            tool_name,
-                            arguments,
-                            origin,
-                            scroll_offset,
-                            grant,
-                            scope,
-                        });
-                    }
-                }
+                    None => (grant, scroll_offset),
+                };
+                self.state.modal = Some(Modal::ToolApproval {
+                    tool_name,
+                    arguments,
+                    origin,
+                    scroll_offset,
+                    grant,
+                    scope,
+                });
                 Ok(false)
             }
             Modal::Picker(mut picker) => {
@@ -257,6 +254,7 @@ impl App {
             Modal::AccountWizard(state) => self.handle_account_wizard_key(key, state).await,
             Modal::SecretPrompt(state) => self.handle_secret_prompt_key(key, state).await,
             Modal::AccountLimits(state) => self.handle_limits_key(key, state).await,
+            Modal::ProviderEdit(form) => Ok(self.handle_provider_form_key(key, form)),
             Modal::Trust(state) => self.handle_trust_key(key, state).await,
         }
     }
@@ -345,14 +343,21 @@ mod tests {
         for code in [KeyCode::Char('n'), KeyCode::Char('N'), KeyCode::Esc] {
             assert_eq!(approval_key(code), Some(ApprovalKey::Deny));
         }
+        for code in [KeyCode::Char('a'), KeyCode::Tab, KeyCode::Right] {
+            assert_eq!(approval_key(code), Some(ApprovalKey::Cycle(true)));
+        }
+        for code in [KeyCode::BackTab, KeyCode::Left] {
+            assert_eq!(approval_key(code), Some(ApprovalKey::Cycle(false)));
+        }
         assert_eq!(
-            approval_key(KeyCode::Char('a')),
-            Some(ApprovalKey::ToggleAlways)
+            approval_key(KeyCode::Char('3')),
+            Some(ApprovalKey::Choose(3))
         );
+        assert_eq!(approval_key(KeyCode::Char('b')), Some(ApprovalKey::Bypass));
+        assert_eq!(approval_key(KeyCode::Char('0')), None);
         assert_eq!(approval_key(KeyCode::Up), Some(ApprovalKey::ScrollUp));
         assert_eq!(approval_key(KeyCode::Down), Some(ApprovalKey::ScrollDown));
         assert_eq!(approval_key(KeyCode::Char('x')), None);
-        assert_eq!(approval_key(KeyCode::Tab), None);
     }
 
     #[test]

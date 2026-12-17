@@ -79,7 +79,8 @@ pub fn turn_end(event: &AgentEvent) -> Option<TurnEnd> {
         | AgentEvent::ToolOutputCleared { .. }
         | AgentEvent::StepsSummarized { .. }
         | AgentEvent::SessionReset { .. }
-        | AgentEvent::ContextUsage(_) => None,
+        | AgentEvent::ContextUsage(_)
+        | AgentEvent::Speed { .. } => None,
     }
 }
 
@@ -124,6 +125,16 @@ pub fn apply(conversation: &mut Conversation, event: &AgentEvent) -> Option<Turn
         }
         AgentEvent::ContextUsage(used) => {
             conversation.context_used = *used;
+            None
+        }
+        AgentEvent::Speed {
+            tokens,
+            secs,
+            finished,
+        } => {
+            conversation
+                .generation
+                .record_speed(*tokens, *secs, *finished);
             None
         }
         AgentEvent::ToolOutputCleared { cleared, .. } => {

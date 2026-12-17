@@ -9,7 +9,6 @@ use crate::app::conversation::{Conversation, ConversationKind};
 use crate::app::events::GoalStage;
 use crate::tui::glyphs;
 use crate::tui::theme::Theme;
-use crate::tui::view_model;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -150,19 +149,12 @@ pub(super) fn model(state: &AppState) -> DockModel {
     }
 
     let focused = state.focused();
-    let main = focused.generation.active.then(|| {
-        let elapsed = focused
-            .generation
-            .start_time
-            .map_or(0.0, |start| start.elapsed().as_secs_f64());
-        MainRow {
-            tick: focused.generation.animation_tick,
-            tool: tool_of(focused),
-            elapsed_secs: elapsed as u64,
-            tokens: focused.generation.last_tokens,
-            tokens_per_sec: view_model::tokens_per_sec(focused.generation.last_tokens, elapsed)
-                as u32,
-        }
+    let main = focused.generation.active.then(|| MainRow {
+        tick: focused.generation.animation_tick,
+        tool: tool_of(focused),
+        elapsed_secs: elapsed_secs(focused),
+        tokens: focused.generation.streamed_tokens(),
+        tokens_per_sec: focused.generation.tokens_per_sec() as u32,
     });
     let queue = (!focused.queued.is_empty()).then(|| {
         let next = focused

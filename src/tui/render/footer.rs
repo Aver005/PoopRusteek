@@ -156,6 +156,9 @@ fn left_segments(state: &AppState, config: &Config, work_shown: bool, home: bool
     if state.focused().plan_mode {
         left.push(Segment::new(1, Tone::Warning, " \u{00B7} plan".to_string()));
     }
+    if state.bypass_approvals {
+        left.push(Segment::new(0, Tone::Error, " \u{00B7} bypass".to_string()));
+    }
     if !work_shown {
         if state.background.total > 0 {
             left.push(Segment::new(

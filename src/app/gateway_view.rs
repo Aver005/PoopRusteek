@@ -5,6 +5,7 @@ pub mod edits;
 #[cfg(test)]
 mod flow_tests;
 pub mod forms;
+pub mod provider_form;
 pub mod rows;
 pub mod wizard;
 
@@ -963,6 +964,95 @@ impl App {
         ));
     }
 
+    /// `e` на экране при выключенном шлюзе: форма правки выбранной записи.
+    pub(crate) fn open_provider_form(&mut self) {
+        let at = self.state.gateway_view.screen.selected;
+        match at.checked_sub(1).and_then(|i| self.config.providers.get(i)) {
+            Some(entry) => {
+                self.state.modal = Some(Modal::ProviderEdit(Box::new(
+                    provider_form::ProviderForm::for_entry(entry),
+                )));
+            }
+            None if at == 0 => self.state.gateway_view.screen.complain(
+                "The built-in DeepSeek has no address or key to edit: pick its model with /models.",
+            ),
+            None => {}
+        }
+    }
+
+    /// Форма правки записи `[[providers]]`: проверка, затем ключ и файл вне цикла событий.
+    pub(crate) fn submit_provider_form(&mut self, mut form: Box<provider_form::ProviderForm>) {
+        let Some(current) = self
+            .config
+            .providers
+            .iter()
+            .find(|entry| entry.name == form.name)
+            .cloned()
+        else {
+            self.state
+                .gateway_view
+                .screen
+                .complain(format!("'{}' is gone from the config.", form.name));
+            return;
+        };
+        let next = match form.apply_to(&current) {
+            Ok(next) => next,
+            Err(error) => {
+                form.error = Some(error);
+                self.state.modal = Some(Modal::ProviderEdit(form));
+                return;
+            }
+        };
+        if !form.key.is_empty() && self.state.gateway_view.human_only() {
+            form.error = Some(HUMAN_ONLY.to_string());
+            self.state.modal = Some(Modal::ProviderEdit(form));
+            return;
+        }
+        let secret = (!form.key.is_empty()).then(|| {
+            (
+                crate::secrets::account_secret_id(&next.name),
+                form.key.take_secret(),
+            )
+        });
+        let path = self.config_target();
+        let tx = self.event_tx.clone();
+        self.state.gateway_view.screen.say("Saving…");
+        tokio::task::spawn_blocking(move || {
+            let plan = store_provider_edit(&path, next, secret);
+            let _ = tx.send(AppEvent::LegacyProviderEdited(Box::new(plan)));
+        });
+    }
+
+    /// Правка записана: память приложения догоняет файл, активный провайдер пересобирается.
+    pub(crate) fn on_legacy_provider_edited(&mut self, plan: LegacyPlan) {
+        if let Err(error) = &plan.stored {
+            self.state
+                .gateway_view
+                .screen
+                .complain(format!("Not saved: {error}"));
+            return;
+        }
+        let name = plan.entry.name.clone();
+        if let Some(entry) = self.config.providers.iter_mut().find(|e| e.name == name) {
+            let api_key = plan.entry.api_key.clone().or_else(|| entry.api_key.take());
+            *entry = crate::config::ProviderEntry {
+                api_key,
+                ..plan.entry
+            };
+        }
+        let active = self
+            .config
+            .active_provider_entry()
+            .is_some_and(|entry| entry.name == name);
+        let text = if active {
+            self.rebuild_provider();
+            format!("Saved {name}. It is active: the next message uses the new settings.")
+        } else {
+            format!("Saved {name}. Enter on it makes it the active provider.")
+        };
+        self.state.gateway_view.screen.say(text);
+    }
+
     /// Секрет записан (или не нужен): добавить аккаунт и поставить его в конец главного маршрута.
     pub(crate) fn on_account_stored(&mut self, plan: AccountPlan) {
         if let Err(error) = &plan.stored {
@@ -1491,6 +1581,61 @@ fn store_legacy_provider(
         entry,
         stored: Ok(()),
     }
+}
+
+/// Правка записи: сначала ключ в хранилище, потом поля файла одной записью.
+fn store_provider_edit(
+    path: &std::path::Path,
+    mut entry: crate::config::ProviderEntry,
+    secret: Option<(String, crate::secrets::Secret)>,
+) -> LegacyPlan {
+    use toml::Value;
+    let text = |value: &str| Some(Value::String(value.to_string()));
+    entry.api_key = None;
+    let (protocol, tools) = match (
+        Value::try_from(entry.protocol),
+        Value::try_from(entry.tools),
+    ) {
+        (Ok(protocol), Ok(tools)) => (protocol, tools),
+        (Err(error), _) | (_, Err(error)) => {
+            return LegacyPlan {
+                entry,
+                stored: Err(error.to_string()),
+            };
+        }
+    };
+    let mut fields = vec![
+        ("base_url", text(&entry.base_url)),
+        ("model", text(&entry.model)),
+        ("protocol", Some(protocol)),
+        ("tools", Some(tools)),
+        (
+            "keep_reasoning",
+            entry.keep_reasoning.then_some(Value::Boolean(true)),
+        ),
+        (
+            "context_window",
+            entry
+                .context_window
+                .map(|tokens| Value::Integer(i64::from(tokens))),
+        ),
+    ];
+    if let Some((id, value)) = secret {
+        crate::secrets::redact::register(&value);
+        if let Err(error) = crate::secrets::process_store().set_verified(&id, &value) {
+            return LegacyPlan {
+                entry,
+                stored: Err(format!(
+                    "the key was not stored, nothing was changed: {error}"
+                )),
+            };
+        }
+        fields.push(("api_key", text(&crate::secrets::keyring_ref(&id))));
+        entry.api_key = Some(value.expose().to_string());
+    }
+    let stored = crate::config::set_provider_fields_at(path, &entry.name, fields)
+        .map_err(|error| error.to_string());
+    LegacyPlan { entry, stored }
 }
 
 /// Убрать запись из хранилища (откат); отказ хранилища не страшен, остаётся строка в журнале.

@@ -306,10 +306,21 @@ pub(super) fn accounts_off(base: AppState, config: &mut Config) -> AppState {
             protocol: Default::default(),
             tools: Default::default(),
             keep_reasoning: false,
+            context_window: None,
         });
     }
     config.active_provider = Some("ollama".into());
     state.gateway_view.screen.selected = 2;
+    state
+}
+
+/// Форма правки записи поверх выключенного экрана: модель набрана руками, фокус на ней.
+pub(super) fn accounts_off_edit(base: AppState, config: &mut Config) -> AppState {
+    let mut state = accounts_off(base, config);
+    let mut form =
+        crate::app::gateway_view::provider_form::ProviderForm::for_entry(&config.providers[1]);
+    form.focus = 1;
+    state.modal = Some(Modal::ProviderEdit(Box::new(form)));
     state
 }
 

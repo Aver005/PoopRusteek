@@ -13,14 +13,20 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 /// Самое широкое окно: дальше строки трудно читать.
-const MAX_POPUP_W: u16 = 100;
+const MAX_POPUP_W: u16 = 120;
 /// Ширина, на которой считаем, пока терминал ещё не сообщил размер.
 const FALLBACK_COLS: u16 = 80;
 const FALLBACK_ROWS: u16 = 24;
-/// Рамка (2) + строка инструмента + пустая + «Arguments» + разделитель + клавиши.
-const FIXED_ROWS: usize = 7;
-/// Левый отступ в окне и запас справа.
-const BODY_INSET: usize = 4;
+/// Рамка (2) + строка инструмента + пустая + «Arguments» + два разделителя + клавиши.
+const FIXED_ROWS: usize = 8;
+/// Отступ с чертой слева от аргументов и запас справа.
+const BODY_INSET: usize = 6;
+const ARGS_GUTTER: &str = "  \u{2502} ";
+
+/// Ширина «  1  ◉ » перед подписью варианта: продолжения переносятся под неё.
+fn option_lead_width() -> usize {
+    5 + unicode_width::UnicodeWidthStr::width(crate::tui::glyphs::get().radio_on) + 1
+}
 
 /// Что нужно знать о запросе, чтобы посчитать окно.
 pub(crate) struct ApprovalShape<'a> {
@@ -54,9 +60,15 @@ fn grant_rows(shape: &ApprovalShape<'_>, body_w: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for option in Grant::all(shape.scope.is_some()) {
         let label = option.label(shape.tool_name, shape.scope);
-        rows.extend(wrap_words(&label, body_w.saturating_sub(2)));
+        rows.extend(wrap_words(&label, option_text_width(body_w)));
     }
     rows
+}
+
+fn option_text_width(body_w: usize) -> usize {
+    (body_w + BODY_INSET)
+        .saturating_sub(option_lead_width() + 1)
+        .max(8)
 }
 
 /// Аргументы, разбитые по ширине тела окна, с подсветкой.
@@ -269,7 +281,10 @@ pub(super) fn render_tool_approval(
     let start = scroll_offset.min(vp.max_scroll());
     let end = (start + vp.shown_rows).min(rows.len());
     for row in &rows[start..end] {
-        let mut spans = vec![Span::raw("  ")];
+        let mut spans = vec![Span::styled(
+            ARGS_GUTTER,
+            Style::default().fg(theme.text_dim),
+        )];
         spans.extend(row.spans.iter().cloned());
         lines.push(Line::from(spans));
     }
@@ -289,55 +304,123 @@ pub(super) fn render_tool_approval(
     lines.push(separator_line(inner_w, theme));
     // Все варианты списком, а не только текущий: человек, видящий одну
     // строку «just this once», не знает, что там есть что-то ещё.
-    for option in Grant::all(scope.is_some()) {
-        let current = option == grant;
-        let style = match (current, option) {
-            (false, _) => Style::default().fg(theme.text_dim),
-            (true, Grant::Tool) => Style::default()
-                .fg(theme.warning)
-                .add_modifier(Modifier::BOLD),
-            (true, _) => Style::default()
-                .fg(theme.success)
-                .add_modifier(Modifier::BOLD),
-        };
-        let label = option.label(tool_name, scope);
-        for (index, part) in wrap_words(&label, vp.body_w.saturating_sub(2))
-            .into_iter()
-            .enumerate()
-        {
-            let mark = match (index, current) {
-                (0, true) => crate::tui::glyphs::get().radio_on,
-                (0, false) => crate::tui::glyphs::get().radio_off,
-                _ => " ",
-            };
-            lines.push(Line::from(Span::styled(format!("  {mark} {part}"), style)));
-        }
+    let options = Grant::all(scope.is_some());
+    for (number, option) in options.iter().enumerate() {
+        lines.extend(option_lines(
+            number + 1,
+            *option,
+            *option == grant,
+            &option.label(tool_name, scope),
+            inner_w,
+            theme,
+        ));
     }
-    lines.push(key_hints(theme));
+    lines.push(separator_line(inner_w, theme));
+    lines.push(key_hints(
+        options.len(),
+        vp.total_rows > vp.shown_rows,
+        theme,
+    ));
 
     draw_popup(frame, popup_area, inner, block, lines, theme);
 }
 
-/// Подсказка клавиш; считается по ширине в клетках, чтобы влезть в самое узкое окно.
-fn key_hints(theme: &Theme) -> Line<'static> {
-    let key = |text: &'static str, color| {
+/// Вариант разрешения: номер, радио, подпись; выбранный — строкой выделения во всю ширину.
+fn option_lines(
+    number: usize,
+    option: Grant,
+    current: bool,
+    label: &str,
+    inner_w: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let color = match (current, option) {
+        (false, _) => theme.text_soft,
+        (true, Grant::Tool) => theme.warning,
+        (true, Grant::Bypass) => theme.error,
+        (true, _) => theme.success,
+    };
+    let bg = if current {
+        theme.selection
+    } else {
+        theme.panel
+    };
+    let text = Style::default().fg(color).bg(bg);
+    let text = if current {
+        text.add_modifier(Modifier::BOLD)
+    } else {
+        text
+    };
+    let glyphs = crate::tui::glyphs::get();
+    let radio = if current {
+        glyphs.radio_on
+    } else {
+        glyphs.radio_off
+    };
+    let lead_w = option_lead_width();
+    let mut out = Vec::new();
+    for (index, part) in wrap_words(label, option_text_width(inner_w.saturating_sub(BODY_INSET)))
+        .into_iter()
+        .enumerate()
+    {
+        let mut spans = if index == 0 {
+            vec![
+                Span::styled("  ", Style::default().bg(bg)),
+                Span::styled(
+                    number.to_string(),
+                    Style::default()
+                        .fg(if current {
+                            theme.accent
+                        } else {
+                            theme.text_dim
+                        })
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  {radio} "), text),
+            ]
+        } else {
+            vec![Span::styled(" ".repeat(lead_w), Style::default().bg(bg))]
+        };
+        let used = lead_w + unicode_width::UnicodeWidthStr::width(part.as_str());
+        spans.push(Span::styled(part, text));
+        spans.push(Span::styled(
+            " ".repeat(inner_w.saturating_sub(used)),
+            Style::default().bg(bg),
+        ));
+        out.push(Line::from(spans));
+    }
+    out
+}
+
+/// Подсказка клавиш: клавиша выделена, пояснение приглушено.
+fn key_hints(options: usize, scrollable: bool, theme: &Theme) -> Line<'static> {
+    let key = |text: String, color| {
         Span::styled(
             text,
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         )
     };
     let hint = |text: &'static str| Span::styled(text, Style::default().fg(theme.text_dim));
-    Line::from(vec![
+    let mut spans = vec![
         Span::raw("  "),
-        key("Enter", theme.success),
-        hint(" allow  "),
-        key("Esc", theme.error),
-        hint(" deny  "),
-        key("A", theme.accent),
-        hint(" change scope  "),
-        Span::styled("\u{2191}\u{2193}", Style::default().fg(theme.accent_soft)),
-        hint(" scroll"),
-    ])
+        key("Enter".into(), theme.success),
+        hint(" allow   "),
+        key("Esc".into(), theme.error),
+        hint(" deny   "),
+        key(format!("1-{options}"), theme.accent),
+        hint("/"),
+        key("Tab".into(), theme.accent),
+        hint(" choose   "),
+        key("B".into(), theme.error),
+        hint(" bypass"),
+    ];
+    if scrollable {
+        spans.push(hint("   "));
+        spans.push(key("\u{2191}\u{2193}".into(), theme.accent_soft));
+        spans.push(hint(" scroll"));
+    }
+    Line::from(spans)
 }
 
 #[cfg(test)]

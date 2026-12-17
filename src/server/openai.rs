@@ -1713,6 +1713,7 @@ mod tests {
                 protocol: ProviderProtocol::Openai,
                 tools: Default::default(),
                 keep_reasoning: false,
+                context_window: None,
             }],
             request_log: false,
             allowed_hosts: Vec::new(),

@@ -63,6 +63,9 @@ impl App {
         if request.always_ask {
             return None;
         }
+        if self.state.bypass_approvals {
+            return Some(format!("{} · bypass", request.tool_name));
+        }
         self.state
             .approved_tools
             .matching(&request.tool_name, request.scope.as_ref())

@@ -99,6 +99,7 @@ fn provider(base_url: &str) -> CompatClient<OpenAiProtocol> {
         protocol: crate::config::ProviderProtocol::Openai,
         tools: crate::config::ToolProtocol::default(),
         keep_reasoning: false,
+        context_window: None,
     })
     .unwrap()
 }
@@ -363,6 +364,7 @@ fn entry_with_key(base_url: &str, protocol: crate::config::ProviderProtocol) -> 
         protocol,
         tools: crate::config::ToolProtocol::default(),
         keep_reasoning: false,
+        context_window: None,
     }
 }
 

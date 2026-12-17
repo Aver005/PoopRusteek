@@ -15,8 +15,8 @@ pub struct ContextSpec {
     pub auto_compact: bool,
     /// Window from config; `0` means "ask the provider".
     pub context_window: u32,
-    /// Window the provider reported; `0` when nobody knows.
-    pub provider_window: u32,
+    /// Window the provider reported or pinned; `tokens == 0` when nobody knows.
+    pub provider_window: crate::provider::ContextWindow,
     /// Headroom subtracted from the window for the model's own answer, after
     /// [`ContextSpec::with_output_cap`] has bounded it by `max_tokens`.
     pub reserved_tokens: u32,
@@ -29,7 +29,7 @@ pub struct ContextSpec {
 impl ContextSpec {
     pub fn new(
         config: &crate::config::ContextConfig,
-        provider_window: u32,
+        provider_window: crate::provider::ContextWindow,
         session_id: &str,
     ) -> Self {
         Self {
@@ -70,7 +70,10 @@ fn bound_reserve(reserved_tokens: u32, max_tokens: u32) -> u32 {
 
 /// The budget for callers outside a turn — the status bar and `/compact` —
 /// so the reserve rule is applied in one place, not copied per call site.
-pub fn budget_from_config(config: &crate::config::Config, provider_window: u32) -> ContextBudget {
+pub fn budget_from_config(
+    config: &crate::config::Config,
+    provider_window: crate::provider::ContextWindow,
+) -> ContextBudget {
     let mut budget = ContextBudget::from_config(
         config.context.context_window,
         bound_reserve(config.context.reserved_tokens, config.provider.max_tokens),
@@ -82,6 +85,7 @@ pub fn budget_from_config(config: &crate::config::Config, provider_window: u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::ContextWindow;
 
     #[test]
     fn disabled_spec_yields_no_budget() {
@@ -92,7 +96,7 @@ mod tests {
     fn provider_window_fills_in_when_config_is_silent() {
         let spec = ContextSpec {
             context_window: 0,
-            provider_window: 100_000,
+            provider_window: ContextWindow::probed(100_000),
             reserved_tokens: 20_000,
             ..ContextSpec::default()
         };
@@ -103,7 +107,7 @@ mod tests {
     fn max_tokens_bounds_the_reserve_of_a_turn() {
         let spec = ContextSpec {
             context_window: 0,
-            provider_window: 100_000,
+            provider_window: ContextWindow::probed(100_000),
             reserved_tokens: 20_000,
             ..ContextSpec::default()
         }
@@ -128,7 +132,7 @@ mod tests {
         config.context.context_window = 8_000;
         config.context.reserved_tokens = 20_000;
         config.provider.max_tokens = 4_096;
-        let spec = ContextSpec::new(&config.context, 0, "session")
+        let spec = ContextSpec::new(&config.context, ContextWindow::default(), "session")
             .with_output_cap(config.provider.max_tokens);
         // Without the bound the 20k reserve swallowed an 8k window whole and
         // the ladder switched itself off.
@@ -142,9 +146,12 @@ mod tests {
         config.context.reserved_tokens = 20_000;
         config.provider.max_tokens = 4_096;
         // A large window: only the `max_tokens` bound moves this number.
-        assert_eq!(budget_from_config(&config, 100_000).usable(), Some(95_904));
+        assert_eq!(
+            budget_from_config(&config, ContextWindow::probed(100_000)).usable(),
+            Some(95_904)
+        );
         // A small one: the `ctx:` indicator survives instead of vanishing.
-        let small = budget_from_config(&config, 8_000);
+        let small = budget_from_config(&config, ContextWindow::probed(8_000));
         assert_eq!(small.usable(), Some(4_000));
         assert_eq!(
             small.snapshot(2_000).expect("known window").label(),

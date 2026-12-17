@@ -488,6 +488,7 @@ impl AccountWizard {
                 protocol,
                 tools: crate::config::ToolProtocol::default(),
                 keep_reasoning: false,
+                context_window: None,
             },
             secret_id,
         })

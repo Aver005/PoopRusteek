@@ -128,6 +128,17 @@ impl App {
                     Err(error) => prompt.error = Some(error.to_string()),
                 },
                 Modal::AccountLimits(form) => form.current().insert_str(&sanitize(&text, false)),
+                Modal::ProviderEdit(form) => {
+                    use crate::app::gateway_view::provider_form::Field;
+                    if form.field() == Field::Key {
+                        match single_line_secret(&text) {
+                            Ok(value) => form.key.push_str(value),
+                            Err(error) => form.error = Some(error.to_string()),
+                        }
+                    } else if let Some(input) = form.text() {
+                        input.insert_str(&sanitize(&text, false));
+                    }
+                }
                 // No text field: tool-approval, delete-sessions, confirm, and a
                 // non-custom (option-list) question.
                 _ => {}

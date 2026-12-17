@@ -5,6 +5,7 @@ use super::apply_text_key;
 use crate::app::App;
 use crate::app::events::{Modal, View};
 use crate::app::gateway_view::forms::{LimitsForm, SecretPrompt, TrustDialog};
+use crate::app::gateway_view::provider_form::{Field, ProviderForm};
 use crate::app::gateway_view::wizard::{
     AccountWizard, Existing, HiddenInput, Step, login_home_root,
 };
@@ -93,19 +94,25 @@ impl App {
     /// Шлюз выключен: старые записи видны, активную можно сменить, добавить новую; включение — с вопросом.
     fn handle_gateway_off_key(&mut self, key: KeyEvent) -> bool {
         self.state.gateway_view.screen.notice = None;
-        let rows = 1 + self.config.providers.len();
+        // DeepSeek, записи и последней строкой «+ Add a provider».
+        let add_row = 1 + self.config.providers.len();
         if let Some(nav) = ListNav::from_code(key.code) {
             let page = page_rows(self.state.terminal_rows, list_rows::PROVIDER);
             let selected = self.state.gateway_view.screen.selected;
-            self.state.gateway_view.screen.selected = nav.move_within(selected, rows, page);
+            self.state.gateway_view.screen.selected = nav.move_within(selected, add_row + 1, page);
             return false;
         }
+        let on_add_row = self.state.gateway_view.screen.selected == add_row;
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.state.view = View::Chat,
-            KeyCode::Enter | KeyCode::Char(' ') => self.activate_legacy_provider(),
-            KeyCode::Char('a') => {
+            KeyCode::Enter | KeyCode::Char(' ') if on_add_row => {
                 self.state.modal = Some(Modal::AccountWizard(Box::default()));
             }
+            KeyCode::Enter | KeyCode::Char(' ') => self.activate_legacy_provider(),
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                self.state.modal = Some(Modal::AccountWizard(Box::default()));
+            }
+            KeyCode::Char('e') | KeyCode::Char('E') => self.open_provider_form(),
             KeyCode::Char('g') if self.state.gateway_view.human_only() => {
                 self.state.gateway_view.screen.complain(HUMAN_ONLY);
             }
@@ -519,6 +526,41 @@ impl App {
             _ => self.state.modal = Some(Modal::AccountLimits(form)),
         }
         Ok(false)
+    }
+
+    // ── Правка записи провайдера ────────────────────────────────────────
+
+    pub(crate) fn handle_provider_form_key(
+        &mut self,
+        key: KeyEvent,
+        mut form: Box<ProviderForm>,
+    ) -> bool {
+        form.error = None;
+        let handled = match form.field() {
+            Field::Key => hidden_key(&mut form.key, key),
+            _ => form
+                .text()
+                .is_some_and(|input| apply_text_key(input, key, false)),
+        };
+        if handled {
+            self.state.modal = Some(Modal::ProviderEdit(form));
+            return false;
+        }
+        match key.code {
+            KeyCode::Esc => return false,
+            KeyCode::Enter => {
+                self.submit_provider_form(form);
+                return false;
+            }
+            KeyCode::Up | KeyCode::BackTab => form.step(false),
+            KeyCode::Down | KeyCode::Tab => form.step(true),
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if form.field().is_choice() => {
+                form.cycle(key.code != KeyCode::Left);
+            }
+            _ => {}
+        }
+        self.state.modal = Some(Modal::ProviderEdit(form));
+        false
     }
 
     // ── Подтверждение проектного слоя ───────────────────────────────────

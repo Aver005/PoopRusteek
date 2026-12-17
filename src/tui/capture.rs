@@ -163,6 +163,13 @@ fn scenes() -> Vec<Scene> {
             first_run: false,
         },
         Scene {
+            name: "accounts-off-edit",
+            build: |c| with_base(c, accounts::accounts_off_edit),
+            sizes: SIZES_ACCOUNTS,
+            themes: DEFAULT_THEME,
+            first_run: false,
+        },
+        Scene {
             name: "accounts-remove",
             build: |c| with_base(c, accounts::accounts_remove),
             sizes: SIZES_ACCOUNTS,
@@ -363,7 +370,7 @@ fn base(config: &mut Config, theme: &str) -> AppState {
     state.workspace_path = r"D:\Projects\demo-api".to_string();
     state.status_message = "Ready".to_string();
     // Окно известно — в подвале видна шкала контекста.
-    state.provider_context_window = 42_000;
+    state.provider_context_window = crate::provider::ContextWindow::probed(42_000);
     state
 }
 

@@ -1060,7 +1060,18 @@ async fn stream_step(
     let mut streamed_visible = String::new();
     let mut visible_tracker = StreamTextTracker::default();
     let progress_tx = event_tx.clone();
-    collect_stream(provider, request, |full_response| {
+    let mut meter = SpeedMeter::default();
+    let outcome = collect_stream(provider, request, |full_response| {
+        if let Some((tokens, secs)) = meter.sample(full_response) {
+            let _ = progress_tx.send(AppEvent::Agent {
+                conversation,
+                event: AgentEvent::Speed {
+                    tokens,
+                    secs,
+                    finished: false,
+                },
+            });
+        }
         let next_visible = visible_tracker.visible(full_response);
         if next_visible.starts_with(&streamed_visible) {
             let delta = &next_visible[streamed_visible.len()..];
@@ -1080,7 +1091,61 @@ async fn stream_step(
         }
         streamed_visible = next_visible;
     })
-    .await
+    .await;
+    // Точное число вывода — из расхода сервера, если он его прислал.
+    let exact = outcome
+        .usage
+        .as_ref()
+        .map(|usage| usage.completion_tokens)
+        .filter(|tokens| *tokens > 0);
+    if let Some((tokens, secs)) = meter.finish(&outcome.text, exact) {
+        let _ = event_tx.send(AppEvent::Agent {
+            conversation,
+            event: AgentEvent::Speed {
+                tokens,
+                secs,
+                finished: true,
+            },
+        });
+    }
+    outcome
+}
+
+/// Скорость потока одного шага: от первого байта до последнего. Ожидание
+/// первого токена и работа инструментов в неё не входят.
+#[derive(Default)]
+struct SpeedMeter {
+    first: Option<std::time::Instant>,
+    last: Option<std::time::Instant>,
+    sent: Option<std::time::Instant>,
+}
+
+/// Как часто шлём показание во время потока.
+const SPEED_SAMPLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl SpeedMeter {
+    fn sample(&mut self, text: &str) -> Option<(u32, f64)> {
+        let now = std::time::Instant::now();
+        let first = *self.first.get_or_insert(now);
+        self.last = Some(now);
+        if self
+            .sent
+            .is_some_and(|sent| now.duration_since(sent) < SPEED_SAMPLE)
+        {
+            return None;
+        }
+        self.sent = Some(now);
+        Some((
+            crate::provider::estimate_tokens(text),
+            now.duration_since(first).as_secs_f64(),
+        ))
+    }
+
+    fn finish(&self, text: &str, exact: Option<u32>) -> Option<(u32, f64)> {
+        let (first, last) = (self.first?, self.last?);
+        let tokens = exact.unwrap_or_else(|| crate::provider::estimate_tokens(text));
+        Some((tokens, last.duration_since(first).as_secs_f64()))
+    }
 }
 
 /// Инструменты хода для провайдера с родным протоколом: встроенные и все MCP.
@@ -2296,7 +2361,7 @@ mod tests {
                 context: crate::context::ContextSpec {
                     auto_compact: true,
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),
@@ -2380,7 +2445,7 @@ mod tests {
                     auto_compact: true,
                     // usable = 25k against ~20k on the third step: 80%.
                     context_window: 28_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),
@@ -2458,7 +2523,7 @@ mod tests {
                 context: crate::context::ContextSpec {
                     auto_compact: true,
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     // Absurdly low on purpose: only the tail guard can save it.
                     preserve_recent_tokens: 1,
@@ -2540,7 +2605,7 @@ mod tests {
                     auto_compact: true,
                     // usable = 12k against ~10k used: over the 70% trigger.
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),
@@ -2649,7 +2714,7 @@ mod tests {
                     auto_compact: true,
                     // The same over-the-trigger window as the rung-1 test.
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),
@@ -2729,7 +2794,7 @@ mod tests {
                     auto_compact: true,
                     // usable = 12k against ~11.1k used: over the 90% trigger.
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),
@@ -2812,7 +2877,7 @@ mod tests {
                 context: crate::context::ContextSpec {
                     auto_compact: true,
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),
@@ -2902,7 +2967,7 @@ mod tests {
                 context: crate::context::ContextSpec {
                     auto_compact: true,
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),
@@ -2966,7 +3031,7 @@ mod tests {
                 context: crate::context::ContextSpec {
                     auto_compact: true,
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),
@@ -3020,7 +3085,7 @@ mod tests {
                 context: crate::context::ContextSpec {
                     auto_compact: true,
                     context_window: 15_000,
-                    provider_window: 0,
+                    provider_window: Default::default(),
                     reserved_tokens: 3_000,
                     preserve_recent_tokens: 500,
                     spill_dir: dir.clone(),

@@ -81,19 +81,38 @@ pub fn remove_provider_at(path: &Path, name: &str) -> AppResult<()> {
 
 /// Поменять строковое поле записи: `model`, `tools`.
 pub fn set_provider_field_at(path: &Path, name: &str, key: &str, value: &str) -> AppResult<()> {
+    set_provider_fields_at(
+        path,
+        name,
+        vec![(key, Some(toml::Value::String(value.to_string())))],
+    )
+}
+
+/// Поменять несколько полей записи за одну запись файла; `None` убирает поле.
+pub fn set_provider_fields_at(
+    path: &Path,
+    name: &str,
+    fields: Vec<(&str, Option<toml::Value>)>,
+) -> AppResult<()> {
     edit(path, |text| {
         let typed = parse(text).map_err(|error| error.message().to_string())?;
         if !typed.providers.iter().any(|p| p.name == name) {
             return Err(format!("no provider '{name}' in the config file"));
         }
-        Ok(vec![Op::Set(
-            vec![
-                Seg::Key("providers".into()),
-                Seg::Elem(name.to_string()),
-                Seg::Key(key.to_string()),
-            ],
-            toml::Value::String(value.to_string()),
-        )])
+        Ok(fields
+            .into_iter()
+            .map(|(key, value)| {
+                let at = vec![
+                    Seg::Key("providers".into()),
+                    Seg::Elem(name.to_string()),
+                    Seg::Key(key.to_string()),
+                ];
+                match value {
+                    Some(value) => Op::Set(at, value),
+                    None => Op::Remove(at),
+                }
+            })
+            .collect())
     })
 }
 
@@ -122,6 +141,7 @@ mod tests {
             protocol: ProviderProtocol::Openai,
             tools: Default::default(),
             keep_reasoning: false,
+            context_window: None,
         }
     }
 
@@ -172,6 +192,37 @@ mod tests {
         let typed = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(typed.providers.len(), 1);
         assert_eq!(typed.providers[0].name, "other");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn several_fields_change_at_once_and_none_removes_one() {
+        let path = temp_file("fields");
+        let mut first = entry("lm");
+        first.keep_reasoning = true;
+        add_provider_at(&path, &first, None).unwrap();
+        set_provider_fields_at(
+            &path,
+            "lm",
+            vec![
+                (
+                    "base_url",
+                    Some(toml::Value::String("http://h:9/v1".into())),
+                ),
+                (
+                    "protocol",
+                    Some(toml::Value::try_from(ProviderProtocol::Anthropic).unwrap()),
+                ),
+                ("keep_reasoning", None),
+            ],
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let typed = parse(&text).unwrap();
+        assert_eq!(typed.providers[0].base_url, "http://h:9/v1");
+        assert_eq!(typed.providers[0].protocol, ProviderProtocol::Anthropic);
+        assert!(!typed.providers[0].keep_reasoning, "{text}");
+        assert!(!text.contains("keep_reasoning"), "{text}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

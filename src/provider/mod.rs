@@ -51,6 +51,33 @@ pub mod pow;
 pub mod prompt;
 pub mod sse;
 pub mod types;
+pub mod window_probe;
+
+/// Меньше этого окно не бывает: такое значение — опечатка в конфиге.
+pub const MIN_CONTEXT_WINDOW: u32 = 512;
+
+/// Окно контекста модели. `pinned` — задано руками у провайдера и главнее `[context]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextWindow {
+    pub tokens: u32,
+    pub pinned: bool,
+}
+
+impl ContextWindow {
+    pub fn probed(tokens: u32) -> Self {
+        Self {
+            tokens,
+            pinned: false,
+        }
+    }
+
+    pub fn pinned(tokens: u32) -> Self {
+        Self {
+            tokens,
+            pinned: true,
+        }
+    }
+}
 
 /// Build the provider selected by the config: the active `/providers`
 /// entry (an OpenAI-compatible endpoint) when one is set, otherwise the
@@ -400,10 +427,10 @@ pub trait LLMProvider: Send + Sync {
         ))
     }
 
-    /// The active model's context window in tokens, when the provider's own
-    /// catalogue reports one. `None` means "don't know" — never a guess, since
-    /// compaction stays off rather than act on a wrong number (invariant 12).
-    async fn context_window(&self) -> Option<u32> {
+    /// The active model's context window: set by hand on the provider entry
+    /// (`pinned`) or reported by the server. `None` means "don't know" — never a
+    /// guess, since compaction stays off rather than act on a wrong number (invariant 12).
+    async fn context_window(&self) -> Option<ContextWindow> {
         None
     }
 

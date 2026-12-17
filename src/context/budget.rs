@@ -91,14 +91,18 @@ impl ContextBudget {
         }
     }
 
-    /// Fill in a window the provider reported. A window set in config wins —
-    /// the user overrides the catalogue, never the other way round.
-    pub fn learn_provider_window(&mut self, window: u32) {
-        if self.source == WindowSource::Config || window == 0 {
+    /// Fill in the provider's window. The order: a window pinned on the provider
+    /// entry, then `[context] context_window`, then what the server reported.
+    pub fn learn_provider_window(&mut self, window: crate::provider::ContextWindow) {
+        if window.tokens == 0 || (self.source == WindowSource::Config && !window.pinned) {
             return;
         }
-        self.window = window;
-        self.source = WindowSource::Provider;
+        self.window = window.tokens;
+        self.source = if window.pinned {
+            WindowSource::Config
+        } else {
+            WindowSource::Provider
+        };
     }
 
     /// Half the window is the hard ceiling: a reserve must never leave the
@@ -166,7 +170,7 @@ impl BudgetSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::ChatMessage;
+    use crate::provider::{ChatMessage, ContextWindow};
 
     #[test]
     fn budget_tokens_rounds_up_and_counts_chars_not_bytes() {
@@ -215,9 +219,17 @@ mod tests {
     }
 
     #[test]
+    fn a_window_pinned_on_the_provider_outranks_the_config() {
+        let mut budget = ContextBudget::from_config(32_000, 2_000);
+        budget.learn_provider_window(ContextWindow::pinned(64_000));
+        assert_eq!(budget.usable(), Some(62_000));
+        assert!(budget.snapshot(0).unwrap().label().ends_with('*'));
+    }
+
+    #[test]
     fn config_window_outranks_the_provider() {
         let mut budget = ContextBudget::from_config(32_000, 2_000);
-        budget.learn_provider_window(128_000);
+        budget.learn_provider_window(ContextWindow::probed(128_000));
         assert_eq!(budget.usable(), Some(30_000));
         // The `*` marks it as hand-set: the provider did not overwrite it.
         assert!(
@@ -232,7 +244,7 @@ mod tests {
     #[test]
     fn provider_window_fills_in_when_config_is_silent() {
         let mut budget = ContextBudget::from_config(0, 2_000);
-        budget.learn_provider_window(128_000);
+        budget.learn_provider_window(ContextWindow::probed(128_000));
         assert_eq!(budget.usable(), Some(126_000));
         assert!(
             !budget
@@ -271,7 +283,7 @@ mod tests {
         assert_eq!(hand_set.label(), "50% of 108k*");
 
         let mut learned = ContextBudget::from_config(0, 4_096);
-        learned.learn_provider_window(32_000);
+        learned.learn_provider_window(ContextWindow::probed(32_000));
         let snapshot = learned.snapshot(13_952).expect("known window");
         assert_eq!(snapshot.usable, 27_904);
         // No `*`: the provider named this window, so it cannot disagree.

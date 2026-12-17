@@ -147,6 +147,13 @@ pub enum AgentEvent {
     },
     /// Насколько было заполнено окно для только что отправленного запроса.
     ContextUsage(u32),
+    /// Поток шага: токены и секунды от первого байта; работа инструментов сюда не входит.
+    Speed {
+        tokens: u32,
+        secs: f64,
+        /// Шаг закрыт: его числа уходят в итог хода.
+        finished: bool,
+    },
 }
 
 /// Итог сборки движка шлюза: сам движок или причина, по которой задача не дошла до конца.
@@ -206,7 +213,7 @@ pub enum AppEvent {
     },
     /// The active provider answered with its model's context window. Sent
     /// once at startup; absent whenever the provider cannot say.
-    ContextWindowLearned(u32),
+    ContextWindowLearned(crate::provider::ContextWindow),
 
     RequestToolApproval(ToolApprovalRequest),
     RequestQuestion(QuestionRequest, QuestionState),
@@ -386,6 +393,8 @@ pub enum AppEvent {
     AccountStored(Box<crate::app::gateway_view::AccountPlan>),
     /// То же при выключенном шлюзе: запись `[[providers]]` записана, ключ — в хранилище.
     LegacyProviderStored(Box<crate::app::gateway_view::LegacyPlan>),
+    /// Правка записи `[[providers]]` записана (или нет); ключ `None` — прежний.
+    LegacyProviderEdited(Box<crate::app::gateway_view::LegacyPlan>),
     /// Включение шлюза закончено вне цикла событий: новый конфиг шлюза или причина отказа.
     GatewayEnabled(Box<Result<crate::gateway::types::GatewayConfig, String>>),
     /// То же для выключения.

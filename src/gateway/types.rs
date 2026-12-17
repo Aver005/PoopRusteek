@@ -355,6 +355,9 @@ pub struct Account {
     /// Владелец прочитал предупреждение о прямом токене.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub direct_token_ack: bool,
+    /// Окно контекста модели, заданное руками. Главнее `[context] context_window` и опроса.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 impl std::fmt::Debug for Account {
@@ -375,6 +378,7 @@ impl std::fmt::Debug for Account {
             .field("home", &self.home)
             .field("direct_token", &self.direct_token)
             .field("direct_token_ack", &self.direct_token_ack)
+            .field("context_window", &self.context_window)
             .finish()
     }
 }
@@ -397,6 +401,7 @@ impl Account {
             home: None,
             direct_token: None,
             direct_token_ack: false,
+            context_window: None,
         }
     }
 
@@ -466,6 +471,7 @@ impl Account {
         account.model = (!entry.model.is_empty()).then(|| entry.model.clone());
         account.tools = entry.tools;
         account.api_key = entry.api_key.clone();
+        account.context_window = entry.context_window;
         Ok(account)
     }
 }
@@ -771,6 +777,19 @@ impl GatewayConfig {
             }
             if account.provider == AccountProvider::DeepseekWeb {
                 deepseek += 1;
+            }
+            if account
+                .context_window
+                .is_some_and(|w| w < crate::provider::MIN_CONTEXT_WINDOW)
+            {
+                add(
+                    Severity::Error,
+                    at.clone(),
+                    format!(
+                        "context_window is below {} tokens",
+                        crate::provider::MIN_CONTEXT_WINDOW
+                    ),
+                );
             }
             self.check_credential(account, &at, &mut add);
             if let (Some(soft), Some(hard)) = (account.limits.soft_pct, account.limits.hard_pct)
@@ -1612,6 +1631,7 @@ provider = \"cli:claude\"
             protocol: ProviderProtocol::Openai,
             tools: ToolProtocol::Native,
             keep_reasoning: false,
+            context_window: None,
         });
         legacy.providers.push(ProviderEntry {
             name: "My Server".into(),
@@ -1621,6 +1641,7 @@ provider = \"cli:claude\"
             protocol: ProviderProtocol::Anthropic,
             tools: ToolProtocol::Prompt,
             keep_reasoning: false,
+            context_window: None,
         });
         let (config, problems) = GatewayConfig::from_legacy(&legacy);
         let ids: Vec<&str> = config.accounts.iter().map(|a| a.id.as_str()).collect();

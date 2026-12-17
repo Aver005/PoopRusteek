@@ -82,6 +82,7 @@ fn lm_entry() -> ProviderEntry {
         protocol: Default::default(),
         tools: Default::default(),
         keep_reasoning: false,
+        context_window: None,
     }
 }
 

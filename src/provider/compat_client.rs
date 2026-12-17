@@ -56,6 +56,14 @@ pub(crate) trait CompatProtocol: Send + Sync + 'static {
         format!("{base_url}/models")
     }
 
+    /// Где искать окно модели: по умолчанию тот же каталог.
+    fn window_url(base_url: &str, _model: &str) -> String {
+        Self::models_url(base_url)
+    }
+
+    /// Протокол локальных серверов: окно ищется и у корня (llama.cpp, Ollama, LM Studio).
+    const PROBES_LOCAL_SERVERS: bool = false;
+
     /// Attach auth (and any protocol-pinned headers) to a request.
     fn apply_headers(
         request: reqwest::RequestBuilder,
@@ -193,6 +201,8 @@ pub(crate) struct CompatClient<P: CompatProtocol> {
     native_tools: bool,
     /// Запись просит отдавать модели её рассуждения обратно (`keep_reasoning = true`).
     keep_reasoning: bool,
+    /// Окно, заданное в записи руками.
+    pinned_window: Option<u32>,
     /// Заголовки лимитов последнего ответа; общие для форков одного аккаунта.
     limits: Arc<Mutex<Option<RateLimitHeaders>>>,
     /// Просить ли расход в потоке. Падает в `false`, когда сервер отверг параметр.
@@ -248,6 +258,9 @@ impl<P: CompatProtocol> CompatClient<P> {
             model: entry.model.clone(),
             native_tools: entry.tools == crate::config::ToolProtocol::Native,
             keep_reasoning: entry.keep_reasoning,
+            pinned_window: entry
+                .context_window
+                .filter(|tokens| *tokens >= super::MIN_CONTEXT_WINDOW),
             limits: Arc::new(Mutex::new(None)),
             stream_usage: Arc::new(AtomicBool::new(true)),
             _protocol: PhantomData,
@@ -390,31 +403,23 @@ impl<P: CompatProtocol> LLMProvider for CompatClient<P> {
         P::parse_models(&body)
     }
 
-    /// OpenAI's `/models` schema has no window field, but OpenRouter and
-    /// several compatible gateways add `context_length` — read it when it is
-    /// there, stay silent when it is not. LM Studio and Ollama expose theirs
-    /// on non-OpenAI routes (`/api/v0/models`, `/api/show`) and are not
-    /// covered here.
-    async fn context_window(&self) -> Option<u32> {
-        let response = P::apply_headers(
-            self.client.get(P::models_url(&self.base_url)),
-            self.api_key.as_deref(),
-        )
-        .send()
-        .await
-        .ok()?;
-        if !response.status().is_success() {
-            return None;
+    /// Окно из записи главнее всего; иначе опрос сервера (`window_probe`).
+    async fn context_window(&self) -> Option<super::ContextWindow> {
+        if let Some(tokens) = self.pinned_window {
+            return Some(super::ContextWindow::pinned(tokens));
         }
-        let body: serde_json::Value = response.json().await.ok()?;
-        body.get("data")?
-            .as_array()?
-            .iter()
-            .find(|entry| entry.get("id").and_then(|id| id.as_str()) == Some(self.model.as_str()))?
-            .get("context_length")?
-            .as_u64()?
-            .try_into()
-            .ok()
+        let auth = |request| P::apply_headers(request, self.api_key.as_deref());
+        let probe = super::window_probe::Probe {
+            client: &self.client,
+            base_url: &self.base_url,
+            model: &self.model,
+            catalog_url: P::window_url(&self.base_url, &self.model),
+            local_servers: P::PROBES_LOCAL_SERVERS,
+            auth: &auth,
+        };
+        super::window_probe::probe(&probe)
+            .await
+            .map(super::ContextWindow::probed)
     }
 
     fn model(&self) -> &str {
@@ -442,6 +447,7 @@ impl<P: CompatProtocol> LLMProvider for CompatClient<P> {
             model: self.model.clone(),
             native_tools: self.native_tools,
             keep_reasoning: self.keep_reasoning,
+            pinned_window: self.pinned_window,
             limits: Arc::clone(&self.limits),
             stream_usage: Arc::clone(&self.stream_usage),
             _protocol: PhantomData,

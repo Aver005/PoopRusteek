@@ -537,18 +537,22 @@ pub enum Grant {
     Scope,
     /// Инструмент целиком, без ограничений. Прежнее поведение «always allow».
     Tool,
+    /// Этот вызов и все следующие до перезапуска, любые инструменты.
+    Bypass,
 }
 
 impl Grant {
-    /// Следующий вариант по кругу. Область пропускается, если её нет: у
+    /// Соседний вариант по кругу. Область пропускается, если её нет: у
     /// MCP-инструмента сузить нечего.
-    pub fn next(self, has_scope: bool) -> Self {
-        match self {
-            Grant::Once if has_scope => Grant::Scope,
-            Grant::Once => Grant::Tool,
-            Grant::Scope => Grant::Tool,
-            Grant::Tool => Grant::Once,
-        }
+    pub fn step(self, has_scope: bool, forward: bool) -> Self {
+        let all = Self::all(has_scope);
+        let at = all.iter().position(|g| *g == self).unwrap_or(0);
+        let len = all.len();
+        all[if forward {
+            (at + 1) % len
+        } else {
+            (at + len - 1) % len
+        }]
     }
 
     /// Подпись в модалке. Именно та, что будет записана в правило: широкое
@@ -569,6 +573,10 @@ impl Grant {
                     "call"
                 }
             ),
+            Grant::Bypass => format!(
+                "{} Bypass: allow every tool, stop asking until restart",
+                crate::tui::glyphs::get().warn
+            ),
         }
     }
 
@@ -576,9 +584,9 @@ impl Grant {
     /// человек, видя только «just this once», не знает про остальные.
     pub fn all(has_scope: bool) -> Vec<Grant> {
         if has_scope {
-            vec![Grant::Once, Grant::Scope, Grant::Tool]
+            vec![Grant::Once, Grant::Scope, Grant::Tool, Grant::Bypass]
         } else {
-            vec![Grant::Once, Grant::Tool]
+            vec![Grant::Once, Grant::Tool, Grant::Bypass]
         }
     }
 }
@@ -729,6 +737,8 @@ pub enum Modal {
     SecretPrompt(Box<crate::app::gateway_view::forms::SecretPrompt>),
     /// Ограничения и избранные модели аккаунта.
     AccountLimits(Box<crate::app::gateway_view::forms::LimitsForm>),
+    /// Правка записи `[[providers]]` при выключенном шлюзе.
+    ProviderEdit(Box<crate::app::gateway_view::provider_form::ProviderForm>),
     /// Проектный конфиг просит изменить, куда уходят запросы; по умолчанию — отказ.
     Trust(Box<crate::app::gateway_view::forms::TrustDialog>),
 }
@@ -1342,19 +1352,25 @@ mod grant_tests {
     #[test]
     fn the_grant_cycle_skips_scope_when_there_is_none() {
         assert_eq!(Grant::default(), Grant::Once);
-        assert_eq!(Grant::Once.next(false), Grant::Tool);
-        assert_eq!(Grant::Tool.next(false), Grant::Once);
-        assert_eq!(Grant::all(false), vec![Grant::Once, Grant::Tool]);
+        assert_eq!(Grant::Once.step(false, true), Grant::Tool);
+        assert_eq!(Grant::Tool.step(false, true), Grant::Bypass);
+        assert_eq!(Grant::Bypass.step(false, true), Grant::Once);
+        assert_eq!(
+            Grant::all(false),
+            vec![Grant::Once, Grant::Tool, Grant::Bypass]
+        );
     }
 
     #[test]
     fn the_grant_cycle_visits_every_option_when_a_scope_exists() {
-        assert_eq!(Grant::Once.next(true), Grant::Scope);
-        assert_eq!(Grant::Scope.next(true), Grant::Tool);
-        assert_eq!(Grant::Tool.next(true), Grant::Once);
+        assert_eq!(Grant::Once.step(true, true), Grant::Scope);
+        assert_eq!(Grant::Scope.step(true, true), Grant::Tool);
+        assert_eq!(Grant::Tool.step(true, true), Grant::Bypass);
+        assert_eq!(Grant::Bypass.step(true, true), Grant::Once);
+        assert_eq!(Grant::Once.step(true, false), Grant::Bypass);
         assert_eq!(
             Grant::all(true),
-            vec![Grant::Once, Grant::Scope, Grant::Tool]
+            vec![Grant::Once, Grant::Scope, Grant::Tool, Grant::Bypass]
         );
     }
 

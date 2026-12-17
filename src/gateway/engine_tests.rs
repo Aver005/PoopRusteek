@@ -883,6 +883,7 @@ fn a_disabled_gateway_builds_exactly_the_provider_the_old_path_builds() {
         protocol: crate::config::ProviderProtocol::Openai,
         tools: ToolProtocol::Native,
         keep_reasoning: false,
+        context_window: None,
     });
 
     let gateway = build_gateway(

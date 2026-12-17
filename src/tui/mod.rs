@@ -6,7 +6,6 @@ pub mod glyphs;
 pub mod markdown;
 pub mod render;
 pub mod theme;
-pub mod view_model;
 pub mod widgets;
 pub mod wrap;
 

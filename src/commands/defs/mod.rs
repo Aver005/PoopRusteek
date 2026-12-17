@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod agent;
 pub mod attach;
 pub mod btw;
+pub mod bypass;
 pub mod chats;
 pub mod clear;
 pub mod compact;

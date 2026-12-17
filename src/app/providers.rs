@@ -113,6 +113,7 @@ pub fn parse_quick_add(raw: &str, config: &Config) -> Result<ProviderEntry, Stri
         protocol,
         tools: crate::config::ToolProtocol::default(),
         keep_reasoning: false,
+        context_window: None,
     })
 }
 
@@ -423,6 +424,7 @@ mod tests {
             protocol: ProviderProtocol::default(),
             tools: Default::default(),
             keep_reasoning: false,
+            context_window: None,
         }
     }
 

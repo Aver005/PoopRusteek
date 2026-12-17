@@ -180,6 +180,7 @@ impl ApiBackend {
             protocol,
             tools: account.tool_protocol(),
             keep_reasoning: false,
+            context_window: None,
         };
         Ok(Self {
             shared: Arc::new(Shared {
@@ -391,7 +392,11 @@ impl Backend for ApiBackend {
     }
 
     async fn context_window(&self, model: &str) -> Option<u32> {
-        self.client_for(model).ok()?.context_window().await
+        self.client_for(model)
+            .ok()?
+            .context_window()
+            .await
+            .map(|window| window.tokens)
     }
 }
 

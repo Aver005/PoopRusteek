@@ -95,7 +95,8 @@ fn status_for(event: &AgentEvent) -> Option<String> {
         | AgentEvent::Chunk(_)
         | AgentEvent::Message(_)
         | AgentEvent::EndAssistantMessage { .. }
-        | AgentEvent::ContextUsage(_) => return None,
+        | AgentEvent::ContextUsage(_)
+        | AgentEvent::Speed { .. } => return None,
     })
 }
 
@@ -124,7 +125,7 @@ fn spawn_window_poll(
 /// A window belongs to the provider/model that reported it, so a switch puts it
 /// back to unknown — that switches the ladder off, which is the safe direction.
 fn invalidate_context_window(state: &mut AppState, epoch_cell: &AtomicU64) -> u64 {
-    state.provider_context_window = 0;
+    state.provider_context_window = Default::default();
     epoch_cell.fetch_add(1, Ordering::SeqCst) + 1
 }
 
@@ -370,6 +371,8 @@ pub struct AppState {
     /// Правила авто-одобрения. С областью, а не только с именем
     /// инструмента: см. `crate::whitelist`.
     pub approved_tools: crate::whitelist::Whitelist,
+    /// Режим без подтверждений до перезапуска; `always_ask` он не снимает.
+    pub bypass_approvals: bool,
     /// The interaction currently on screen (tool approval / question)…
     pub pending_tool_approval: Option<ToolApprovalRequest>,
     pub pending_question: Option<QuestionRequest>,
@@ -413,9 +416,9 @@ pub struct AppState {
     /// Сколько таймеров взведено — для строки состояния. Обновляется тем же
     /// тиком, что их и будит (`app::timers`).
     pub timers_pending: usize,
-    /// Context window the provider reported, 0 while unknown. Config wins over
-    /// it — see `context::ContextBudget::learn_provider_window`.
-    pub provider_context_window: u32,
+    /// Context window of the provider, `tokens == 0` while unknown. Pinned on the
+    /// entry it beats config — see `context::ContextBudget::learn_provider_window`.
+    pub provider_context_window: crate::provider::ContextWindow,
 }
 
 /// Предложение настройки, пока профиля нет: строкой статуса, не сообщением в чат.
@@ -499,6 +502,7 @@ impl AppState {
             terminal_cols: 0,
             modal: None,
             approved_tools: crate::whitelist::Whitelist::default(),
+            bypass_approvals: false,
             pending_tool_approval: None,
             pending_question: None,
             pending_interactions: std::collections::VecDeque::new(),
@@ -524,7 +528,7 @@ impl AppState {
             needs_terminal_restore: false,
             needs_full_redraw: false,
             background: background_stats::BackgroundCounters::default(),
-            provider_context_window: 0,
+            provider_context_window: Default::default(),
         }
     }
 
@@ -1203,6 +1207,7 @@ impl App {
             AppEvent::GatewayPersist(next) => self.on_gateway_persist(*next),
             AppEvent::AccountStored(plan) => self.on_account_stored(*plan),
             AppEvent::LegacyProviderStored(plan) => self.on_legacy_provider_stored(*plan),
+            AppEvent::LegacyProviderEdited(plan) => self.on_legacy_provider_edited(*plan),
             AppEvent::GatewayEnabled(result) => self.on_gateway_enabled(*result),
             AppEvent::GatewayDisabled(result) => self.on_gateway_disabled(*result),
             AppEvent::ConfigReloaded(loaded) => self.on_config_reloaded(*loaded),
@@ -1318,6 +1323,7 @@ impl App {
             reduce::TurnTail::Focused(_) => {
                 self.record_gen_stats();
                 self.auto_save_session();
+                self.repoll_unknown_window();
             }
         }
         // Ответ пришёл: заголовок просит служебная модель, в фоне и один раз на чат.
@@ -1592,6 +1598,7 @@ impl App {
         self.provider_models.set_gateway(self.gateway.clone());
         self.sync_server_gateway();
         self.state.approved_tools = crate::whitelist::Whitelist::default();
+        self.state.bypass_approvals = false;
         self.state.input.history.clear();
         if errors.is_empty() {
             self.reset_to_onboarding("All local data wiped".to_string());
@@ -1675,6 +1682,20 @@ impl App {
             crate::gateway::handle::main_provider(&self.config, Some(&self.gateway)),
             &self.provider_window_epoch,
             &self.event_tx,
+        );
+    }
+
+    /// Окно не узнали при выборе провайдера (модель ещё спала): после хода она
+    /// загружена, спросить ещё раз. Ответ старого провайдера отсечёт эпоха.
+    fn repoll_unknown_window(&self) {
+        if self.state.provider_context_window.tokens != 0 {
+            return;
+        }
+        spawn_window_poll(
+            self.state.focused().provider.clone(),
+            self.event_tx.clone(),
+            Arc::clone(&self.provider_window_epoch),
+            self.provider_window_epoch.load(Ordering::SeqCst),
         );
     }
 
@@ -1838,11 +1859,11 @@ mod window_tests {
             "window-test"
         }
 
-        async fn context_window(&self) -> Option<u32> {
+        async fn context_window(&self) -> Option<crate::provider::ContextWindow> {
             if self.delay_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
             }
-            self.window
+            self.window.map(crate::provider::ContextWindow::probed)
         }
 
         fn fork(&self) -> Arc<dyn LLMProvider> {
@@ -1852,14 +1873,14 @@ mod window_tests {
 
     fn test_state() -> AppState {
         AppState {
-            provider_context_window: 1_000_000,
+            provider_context_window: crate::provider::ContextWindow::probed(1_000_000),
             ..AppState::new(conversation::Conversation::fresh_main(None))
         }
     }
 
     async fn next_window(rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> u32 {
         match timeout(Duration::from_secs(2), rx.recv()).await {
-            Ok(Some(AppEvent::ContextWindowLearned(window))) => window,
+            Ok(Some(AppEvent::ContextWindowLearned(window))) => window.tokens,
             other => panic!("expected a re-polled window, got {other:?}"),
         }
     }
@@ -1878,7 +1899,7 @@ mod window_tests {
         );
 
         assert_eq!(
-            state.provider_context_window, 0,
+            state.provider_context_window.tokens, 0,
             "the previous provider's window must go unknown the moment we switch"
         );
         assert_eq!(next_window(&mut rx).await, 32_000);
@@ -1897,7 +1918,7 @@ mod window_tests {
             &tx,
         );
 
-        assert_eq!(state.provider_context_window, 0);
+        assert_eq!(state.provider_context_window.tokens, 0);
         assert!(
             timeout(Duration::from_millis(300), rx.recv())
                 .await

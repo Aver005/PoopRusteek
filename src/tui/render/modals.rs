@@ -53,6 +53,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, modal: &Modal, theme: 
             super::accounts::render_secret_prompt(frame, area, state, theme)
         }
         Modal::AccountLimits(state) => super::accounts::render_limits(frame, area, state, theme),
+        Modal::ProviderEdit(form) => {
+            super::accounts::render_provider_form(frame, area, form, theme)
+        }
         Modal::Trust(state) => super::accounts::render_trust(frame, area, state, theme),
     }
 }

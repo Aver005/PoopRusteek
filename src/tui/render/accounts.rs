@@ -9,6 +9,9 @@ use super::util::{fit_col, truncate};
 use crate::app::gateway_view::forms::{
     LIMIT_FIELDS, LimitsForm, SecretPrompt, TrustChoice, TrustDialog, TrustLineKind, trust_view,
 };
+use crate::app::gateway_view::provider_form::{
+    FIELDS as PROVIDER_FIELDS, Field as ProviderField, ProviderForm,
+};
 use crate::app::gateway_view::rows::{
     AccountRow, DEFAULT_HARD_PCT, DEFAULT_SOFT_PCT, LimitLine, Mark, RouteRow, Tone, last_decision,
     role_name, role_rows, route_rows, summary_text,
@@ -618,6 +621,7 @@ fn hint_line(view: &GatewayView, width: usize, enabled: bool, theme: &Theme) -> 
             "\u{2191}\u{2193} select",
             "Enter make active",
             "a add",
+            "e edit",
             "g turn the gateway on",
             "Esc back",
         ],
@@ -651,26 +655,42 @@ fn hint_line(view: &GatewayView, width: usize, enabled: bool, theme: &Theme) -> 
             "Esc back",
         ],
     };
-    // Esc всегда остаётся в конце: место под него откладывается заранее, лишнее выпадает из середины.
+    key_hint_line(hints, width, theme)
+}
+
+/// «клавиша пояснение» через точку: клавиша цветом, пояснение приглушено.
+/// Esc всегда остаётся в конце: место под него откладывается заранее, лишнее выпадает из середины.
+fn key_hint_line(hints: &[&str], width: usize, theme: &Theme) -> Line<'static> {
+    const GAP: &str = "  ";
     let Some((last, middle)) = hints.split_last() else {
         return Line::default();
     };
-    let tail = format!(" \u{00B7} {last}");
-    let budget = width.saturating_sub(UnicodeWidthStr::width(tail.as_str()) + 1);
-    let mut text = String::new();
-    for (i, hint) in middle.iter().enumerate() {
-        let next = if i == 0 {
-            format!(" {hint}")
-        } else {
-            format!(" \u{00B7} {hint}")
-        };
-        if UnicodeWidthStr::width(text.as_str()) + UnicodeWidthStr::width(next.as_str()) > budget {
+    let budget = width.saturating_sub(UnicodeWidthStr::width(*last) + GAP.len() + 1);
+    let mut used = 0;
+    let mut chosen: Vec<&str> = Vec::new();
+    for hint in middle {
+        let next = UnicodeWidthStr::width(*hint) + GAP.len();
+        if used + next > budget {
             continue;
         }
-        text.push_str(&next);
+        used += next;
+        chosen.push(hint);
     }
-    text.push_str(&tail);
-    Line::from(Span::styled(text, Style::default().fg(theme.text_dim)))
+    chosen.push(last);
+    let key = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(theme.text_dim);
+    let mut spans = vec![Span::raw(" ")];
+    for (i, hint) in chosen.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(GAP));
+        }
+        let (k, label) = hint.split_once(' ').unwrap_or((hint, ""));
+        spans.push(Span::styled(k.to_string(), key));
+        spans.push(Span::styled(format!(" {label}"), dim));
+    }
+    Line::from(spans)
 }
 
 fn notice_line(notice: &Notice, width: usize, theme: &Theme) -> Line<'static> {
@@ -736,9 +756,32 @@ fn off_screen(frame: &mut Frame, area: Rect, config: &Config, view: &GatewayView
         );
         lines.push(Line::from(Span::styled(truncate(&text, width), style)));
     }
+    // Добавление — строкой списка, а не только клавишей в подсказках: её видно сразу.
+    let add_selected = view.screen.selected == rows.len();
+    lines.push(Line::from(vec![
+        Span::raw(format!(
+            "  {} ",
+            if add_selected {
+                glyphs::get().pointer
+            } else {
+                " "
+            }
+        )),
+        Span::styled(
+            "+ Add a provider\u{2026}",
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(if add_selected {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ),
+        Span::styled("  API key or local server", dim),
+    ]));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  Enter makes it active; a adds a provider (API key or local server).",
+        "  Enter makes it active \u{00B7} e changes its address, model or key \u{00B7} a adds a new one.",
         dim,
     )));
     frame.render_widget(Paragraph::new(lines), area);
@@ -1250,6 +1293,121 @@ pub(super) fn render_limits(frame: &mut Frame, area: Rect, form: &LimitsForm, th
         Style::default().fg(theme.text_dim),
     )));
     draw_popup(frame, popup_area, inner, block, lines, theme);
+}
+
+pub(super) fn render_provider_form(
+    frame: &mut Frame,
+    area: Rect,
+    form: &ProviderForm,
+    theme: &Theme,
+) {
+    let popup_w = area.width.clamp(56, 92);
+    // Рамка, пояснение, пустая, поля, пустая, подсказка поля, ошибка, черта, клавиши.
+    let popup_h = (PROVIDER_FIELDS.len() as u16 + 9).min(area.height.saturating_sub(2));
+    let popup_area = center_popup(area, popup_w, popup_h);
+    let block = modal_block(
+        format!(" Edit provider: {} ", form.name),
+        theme.accent,
+        theme,
+    );
+    let inner = block.inner(popup_area);
+    let inner_w = usize::from(inner.width);
+    const LABEL_W: usize = 22;
+    let value_w = inner_w.saturating_sub(LABEL_W + 4);
+    let mut lines = vec![
+        field_hint(
+            "The name stays: the chat and the stored key are tied to it.",
+            theme,
+        ),
+        Line::from(""),
+    ];
+    for (i, field) in PROVIDER_FIELDS.iter().enumerate() {
+        let focused = i == form.focus;
+        let bg = if focused {
+            theme.selection
+        } else {
+            theme.panel
+        };
+        let shown = form.shown(*field);
+        let value = match (focused, field.is_choice()) {
+            (true, true) => format!("< {shown} >"),
+            (true, false) => format!("{shown}{}", glyphs::get().caret),
+            (false, _) => shown,
+        };
+        let value_style = match field {
+            ProviderField::Key if form.key.is_empty() => Style::default().fg(theme.text_dim),
+            _ => Style::default().fg(theme.accent_soft),
+        };
+        let mut spans = vec![
+            Span::styled(
+                format!(" {} ", if focused { glyphs::get().sel_bar } else { " " }),
+                Style::default().fg(theme.accent).bg(bg),
+            ),
+            Span::styled(
+                fit_col(field.label(), LABEL_W),
+                Style::default().fg(theme.fg).bg(bg),
+            ),
+            Span::styled(
+                format!(" {}", truncate_start(&value, value_w)),
+                value_style.bg(bg),
+            ),
+        ];
+        let used: usize = spans
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        spans.push(Span::styled(
+            " ".repeat(inner_w.saturating_sub(used)),
+            Style::default().bg(bg),
+        ));
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::from(""));
+    lines.push(field_hint(form.field().hint(), theme));
+    if let Some(error) = &form.error {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  {} {}",
+                glyphs::get().warn,
+                truncate(error, inner_w.saturating_sub(6))
+            ),
+            Style::default().fg(theme.error),
+        )));
+    }
+    fill_panel_space(&mut lines, usize::from(inner.height).saturating_sub(2));
+    lines.push(separator_line(inner_w, theme));
+    let hints: &[&str] = if form.field().is_choice() {
+        &[
+            "\u{2191}\u{2193} field",
+            "Left/Right change",
+            "Enter save",
+            "Esc cancel",
+        ]
+    } else {
+        &["\u{2191}\u{2193} field", "Enter save", "Esc cancel"]
+    };
+    lines.push(key_hint_line(hints, inner_w, theme));
+    draw_popup(frame, popup_area, inner, block, lines, theme);
+}
+
+/// Хвост длинного значения важнее начала: у адреса и модели отличие обычно в конце.
+fn truncate_start(text: &str, max: usize) -> String {
+    if UnicodeWidthStr::width(text) <= max {
+        return text.to_string();
+    }
+    let mut tail: Vec<char> = Vec::new();
+    let mut width = 1;
+    for ch in text.chars().rev() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if width + w > max {
+            break;
+        }
+        width += w;
+        tail.push(ch);
+    }
+    std::iter::once('\u{2026}')
+        .chain(tail.into_iter().rev())
+        .collect()
 }
 
 pub(super) fn render_trust(frame: &mut Frame, area: Rect, dialog: &TrustDialog, theme: &Theme) {

@@ -723,6 +723,7 @@ async fn with_the_gateway_off_the_old_path_is_unchanged() {
         protocol: crate::config::ProviderProtocol::Openai,
         tools: Default::default(),
         keep_reasoning: false,
+        context_window: None,
     }];
     let stand = start_with(s).await;
     let listed: serde_json::Value = reqwest::get(format!("{}/v1/models", stand.base))
@@ -1293,6 +1294,7 @@ async fn with_the_gateway_off_include_usage_adds_no_waiting() {
         protocol: crate::config::ProviderProtocol::Openai,
         tools: Default::default(),
         keep_reasoning: false,
+        context_window: None,
     }];
     let stand = start_with(s).await;
     for include_usage in [true, false] {

@@ -356,6 +356,7 @@ impl CommandRegistry {
         self.register(Box::new(defs::tools::ToolsCommand));
         self.register(Box::new(defs::instructions::InstructionsCommand));
         self.register(Box::new(defs::plan::PlanCommand));
+        self.register(Box::new(defs::bypass::BypassCommand));
         self.register(Box::new(defs::undo::UndoCommand));
         self.register(Box::new(defs::whitelist::WhitelistCommand));
         self.register(Box::new(defs::skills::SkillsCommand));

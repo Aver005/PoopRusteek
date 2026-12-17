@@ -440,6 +440,8 @@ fn connection_of(account: &Account) -> Account {
     let mut connection = account.clone();
     connection.label = None;
     connection.favorites.clear();
+    // Окно читается из конфига (`RoutedProvider::context_window`), адаптер ради него не пересобирается.
+    connection.context_window = None;
     connection.enabled = true;
     connection.limits = AccountLimits {
         max_concurrency: account.limits.max_concurrency,

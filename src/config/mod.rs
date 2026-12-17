@@ -31,6 +31,7 @@ pub use paths::{
 };
 pub use providers_file::{
     add_provider_at, raw_api_keys_at, remove_provider_at, set_provider_field_at,
+    set_provider_fields_at,
 };
 pub use queue::{enable_background_saves, flush_saves};
 
@@ -452,6 +453,9 @@ pub struct ProviderEntry {
     /// `openai`). Нужно Qwen4 и похожим; DeepSeek API такое поле отвергает — по умолчанию выключено.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_reasoning: bool,
+    /// Окно контекста модели, заданное руками. Главнее `[context] context_window` и опроса сервера.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 impl std::fmt::Debug for ProviderEntry {
@@ -464,6 +468,7 @@ impl std::fmt::Debug for ProviderEntry {
             .field("protocol", &self.protocol)
             .field("tools", &self.tools)
             .field("keep_reasoning", &self.keep_reasoning)
+            .field("context_window", &self.context_window)
             .finish()
     }
 }
@@ -1480,6 +1485,7 @@ mod tests {
             protocol: ProviderProtocol::default(),
             tools: Default::default(),
             keep_reasoning: false,
+            context_window: None,
         });
         assert_eq!(config.active_model(), "deepseek-chat");
         config.active_provider = Some("lmstudio".to_string());

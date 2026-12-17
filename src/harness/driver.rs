@@ -1090,7 +1090,7 @@ async fn drive(
     // Filled in by `ContextWindowLearned` if the provider answers. Read when
     // each turn's `ContextSpec` is built, exactly as `App` reads its own
     // `provider_context_window`: a window learned during turn 1 governs turn 2.
-    let mut provider_window = 0u32;
+    let mut provider_window = crate::provider::ContextWindow::default();
     let mut verdict = Verdict::new();
     let mut turns = 0usize;
     // Срок выстрелил: ни одного хода больше не начинать.
@@ -1300,7 +1300,7 @@ async fn drive(
                             provider_window = window;
                             debug_log::log_json(
                                 action::CONTEXT_WINDOW,
-                                &serde_json::json!({ "provider_window": window }),
+                                &serde_json::json!({ "provider_window": window.tokens, "pinned": window.pinned }),
                             );
                         }
                         // Everything else is TUI chrome (status lines, server
@@ -1611,7 +1611,7 @@ mod tests {
             ..ContextOverrides::default()
         }
         .apply(&mut config.context);
-        let spec = crate::context::ContextSpec::new(&config.context, 0, "run")
+        let spec = crate::context::ContextSpec::new(&config.context, Default::default(), "run")
             .with_output_cap(config.provider.max_tokens);
         assert_eq!(spec.budget().usable(), Some(11_000));
     }

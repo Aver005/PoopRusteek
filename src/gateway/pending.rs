@@ -335,7 +335,7 @@ impl LLMProvider for PendingProvider {
         self.real().await?.list_models().await
     }
 
-    async fn context_window(&self) -> Option<u32> {
+    async fn context_window(&self) -> Option<crate::provider::ContextWindow> {
         match self.real().await {
             Ok(inner) => inner.context_window().await,
             Err(_) => None,

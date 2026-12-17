@@ -127,6 +127,7 @@ pub struct OpenAiProtocol;
 
 impl CompatProtocol for OpenAiProtocol {
     const LOG_TAG: &'static str = "openai_compat";
+    const PROBES_LOCAL_SERVERS: bool = true;
 
     fn completions_url(base_url: &str, _model: &str, _stream: bool) -> String {
         format!("{base_url}/chat/completions")
