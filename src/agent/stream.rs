@@ -38,6 +38,22 @@ pub fn idle_timeout() -> Duration {
     Duration::from_secs(IDLE_TIMEOUT_SECS.load(Ordering::Relaxed))
 }
 
+/// Ожидание первого байта в новом чате: загрузка модели и короткий промпт.
+pub const FIRST_TOKEN_BASE: Duration = Duration::from_secs(180);
+/// Надбавка на каждую тысячу токенов промпта: чтение не медленнее 250 токенов в секунду.
+pub const FIRST_TOKEN_PER_1K_TOKENS: Duration = Duration::from_secs(4);
+/// Дольше этого первого байта не ждём, как бы ни был велик промпт.
+pub const FIRST_TOKEN_CAP: Duration = Duration::from_secs(30 * 60);
+
+/// Сколько ждать первого байта ответа на промпт такого размера. Пока сервер
+/// читает промпт, он молчит; меньше обычного срока тишины не бывает.
+pub fn first_token_timeout(prompt_tokens: u32) -> Duration {
+    let reading = FIRST_TOKEN_PER_1K_TOKENS.mul_f64(f64::from(prompt_tokens) / 1000.0);
+    (FIRST_TOKEN_BASE + reading)
+        .min(FIRST_TOKEN_CAP)
+        .max(idle_timeout())
+}
+
 /// Hard cap on the accumulated stream text. Real turns are bounded by
 /// `max_tokens` (tens of KB); this only exists so a broken or hostile
 /// provider looping forever can't grow the buffer without bound (the
@@ -50,10 +66,12 @@ pub(crate) const AFTER_STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Текст для человека и модели: сколько молчал поток.
 pub fn idle_timeout_message() -> String {
-    format!(
-        "no data from the provider for {}s",
-        idle_timeout().as_secs()
-    )
+    silence_message(idle_timeout())
+}
+
+/// То же для любого срока; `IdleTimeout` несёт свой.
+pub fn silence_message(waited: Duration) -> String {
+    format!("no data from the provider for {}s", waited.as_secs())
 }
 
 /// Текст ошибки: поток перерос [`MAX_STREAM_BYTES`] и оборван.
@@ -66,9 +84,9 @@ pub fn oversized_stream_message() -> String {
 
 /// How the spawned `complete_stream` task ended.
 pub enum StreamEnd {
-    /// No chunk arrived within [`idle_timeout`]; the stream task was
-    /// aborted. `text` holds whatever arrived before the stall.
-    IdleTimeout,
+    /// Ничего не пришло за отведённый срок (до первого байта — [`first_token_timeout`],
+    /// потом [`idle_timeout`]); задача стрима снята. Внутри — сколько ждали.
+    IdleTimeout(Duration),
     /// The provider task returned `Ok(())`. Note this alone does not mean a
     /// well-formed response — check [`StreamOutcome::got_stop`].
     Completed,
@@ -137,7 +155,7 @@ impl StreamOutcome {
     /// поля вручную и по-разному раскладывали одни и те же четыре случая.
     pub fn verdict(&self) -> StreamVerdict {
         match &self.end {
-            StreamEnd::IdleTimeout => StreamVerdict::IdleTimeout,
+            StreamEnd::IdleTimeout(_) => StreamVerdict::IdleTimeout,
             // Терминальная причина пришла — значит ответ дописан, а ошибка
             // догнала уже после. `tool_calls`/`tool_use` — такой же штатный
             // конец, как `stop`: так OpenAI и Anthropic заканчивают ход с
@@ -163,14 +181,27 @@ pub async fn collect_stream(
     request: CompletionRequest,
     on_progress: impl FnMut(&str),
 ) -> StreamOutcome {
-    collect(provider, request, on_progress, AFTER_STOP_GRACE).await
+    let waits = Waits {
+        first: first_token_timeout(request.estimated_prompt_tokens()),
+        idle: idle_timeout(),
+        after_stop: AFTER_STOP_GRACE,
+    };
+    collect(provider, request, on_progress, waits).await
+}
+
+/// Сроки одного стрима: до первого куска, между кусками и после stop.
+#[derive(Clone, Copy)]
+struct Waits {
+    first: Duration,
+    idle: Duration,
+    after_stop: Duration,
 }
 
 async fn collect(
     provider: &Arc<dyn LLMProvider>,
     request: CompletionRequest,
     mut on_progress: impl FnMut(&str),
-    after_stop_grace: Duration,
+    waits: Waits,
 ) -> StreamOutcome {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let stream_provider = Arc::clone(provider);
@@ -194,21 +225,24 @@ async fn collect(
     // сломанный эндпоинт мог бы лить их без границы.
     let mut tool_call_bytes = 0usize;
     let mut usage = None;
+    let mut heard = false;
     loop {
-        match tokio::time::timeout(idle_timeout(), rx.recv()).await {
+        let wait = if heard { waits.idle } else { waits.first };
+        match tokio::time::timeout(wait, rx.recv()).await {
             Err(_) => {
                 return StreamOutcome {
                     text,
                     got_stop,
                     tool_calls,
                     stop_reason,
-                    end: StreamEnd::IdleTimeout,
+                    end: StreamEnd::IdleTimeout(wait),
                     failure: None,
                     usage,
                 };
             }
             Ok(None) => break,
             Ok(Some(chunk)) => {
+                heard = true;
                 if chunk.usage.is_some() {
                     usage = chunk.usage;
                 }
@@ -268,7 +302,7 @@ async fn collect(
     // bailed mid-stream — the task's own result says how.
     // После stop ответ уже собран: зависшую задачу погасит гард.
     let joined = if got_stop {
-        tokio::time::timeout(after_stop_grace, &mut stream_task)
+        tokio::time::timeout(waits.after_stop, &mut stream_task)
             .await
             .ok()
     } else {
@@ -386,10 +420,14 @@ mod tests {
     #[tokio::test]
     async fn a_connection_left_open_after_stop_does_not_hang_the_step() {
         let provider: Arc<dyn LLMProvider> = Arc::new(HangsAfterStop);
-        let grace = Duration::from_millis(50);
+        let waits = Waits {
+            first: STREAM_IDLE_TIMEOUT,
+            idle: STREAM_IDLE_TIMEOUT,
+            after_stop: Duration::from_millis(50),
+        };
         let outcome = tokio::time::timeout(
             Duration::from_secs(10),
-            collect(&provider, request(), |_| {}, grace),
+            collect(&provider, request(), |_| {}, waits),
         )
         .await
         .expect("collect_stream must not wait forever after a stop chunk");
@@ -493,6 +531,109 @@ mod tests {
         assert_eq!(inside.text, "Some(7)", "the chat id crosses the spawn");
         let outside = collect_stream(&provider, request(), |_| {}).await;
         assert_eq!(outside.text, "None", "no turn, no chat");
+    }
+
+    #[test]
+    fn the_first_token_wait_grows_with_the_prompt_and_stops_at_the_cap() {
+        assert_eq!(first_token_timeout(0), Duration::from_secs(180));
+        assert_eq!(first_token_timeout(10_000), Duration::from_secs(220));
+        assert_eq!(first_token_timeout(150_000), Duration::from_secs(780));
+        assert_eq!(first_token_timeout(5_000_000), FIRST_TOKEN_CAP);
+    }
+
+    /// Молчит `pause`, потом шлёт кусок; `again` — ещё одна пауза и второй кусок.
+    struct Slow {
+        pause: Duration,
+        again: Option<Duration>,
+    }
+
+    #[async_trait::async_trait]
+    impl LLMProvider for Slow {
+        async fn complete(
+            &self,
+            _request: CompletionRequest,
+        ) -> crate::error::AppResult<crate::provider::CompletionResponse> {
+            unreachable!("collect_stream streams")
+        }
+
+        async fn complete_stream(
+            &self,
+            _request: CompletionRequest,
+            tx: mpsc::UnboundedSender<crate::provider::CompletionChunk>,
+        ) -> crate::error::AppResult<()> {
+            tokio::time::sleep(self.pause).await;
+            let chunk = |text: &str, stop: bool| crate::provider::CompletionChunk {
+                content: text.to_string(),
+                finish_reason: stop.then(|| "stop".to_string()),
+                ..Default::default()
+            };
+            let Some(again) = self.again else {
+                let _ = tx.send(chunk("first", true));
+                return Ok(());
+            };
+            let _ = tx.send(chunk("first", false));
+            tokio::time::sleep(again).await;
+            let _ = tx.send(chunk(" second", true));
+            Ok(())
+        }
+
+        fn model(&self) -> &str {
+            "slow"
+        }
+
+        fn fork(&self) -> Arc<dyn LLMProvider> {
+            Arc::new(Slow {
+                pause: self.pause,
+                again: self.again,
+            })
+        }
+    }
+
+    fn short_waits() -> Waits {
+        Waits {
+            first: Duration::from_millis(600),
+            idle: Duration::from_millis(150),
+            after_stop: Duration::from_millis(50),
+        }
+    }
+
+    /// Сервер читает длинный промпт дольше обычной тишины — первый байт всё равно ждём.
+    #[tokio::test]
+    async fn silence_before_the_first_chunk_gets_the_longer_wait() {
+        let provider: Arc<dyn LLMProvider> = Arc::new(Slow {
+            pause: Duration::from_millis(350),
+            again: None,
+        });
+        let outcome = collect(&provider, request(), |_| {}, short_waits()).await;
+        assert_eq!(outcome.verdict(), StreamVerdict::Ok);
+        assert_eq!(outcome.text, "first");
+    }
+
+    #[tokio::test]
+    async fn after_the_first_chunk_the_usual_silence_limit_applies() {
+        let provider: Arc<dyn LLMProvider> = Arc::new(Slow {
+            pause: Duration::ZERO,
+            again: Some(Duration::from_millis(350)),
+        });
+        let outcome = collect(&provider, request(), |_| {}, short_waits()).await;
+        assert!(matches!(
+            outcome.end,
+            StreamEnd::IdleTimeout(waited) if waited == Duration::from_millis(150)
+        ));
+        assert_eq!(outcome.text, "first");
+    }
+
+    #[tokio::test]
+    async fn a_server_silent_past_the_first_wait_times_out_naming_it() {
+        let provider: Arc<dyn LLMProvider> = Arc::new(Slow {
+            pause: Duration::from_secs(5),
+            again: None,
+        });
+        let outcome = collect(&provider, request(), |_| {}, short_waits()).await;
+        assert!(matches!(
+            outcome.end,
+            StreamEnd::IdleTimeout(waited) if waited == Duration::from_millis(600)
+        ));
     }
 
     #[tokio::test]

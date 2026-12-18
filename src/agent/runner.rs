@@ -383,16 +383,20 @@ fn classify_stream(outcome: &StreamOutcome, trace: &StepTrace) -> StreamNotes {
         StreamEnd::TaskFailed(error) => {
             trace.error(&format!("reason=stream_task_join_error error={error}"))
         }
-        StreamEnd::IdleTimeout | StreamEnd::Completed => {}
+        StreamEnd::IdleTimeout(_) | StreamEnd::Completed => {}
     }
     match verdict {
         // Тайм-аут не убивает ход сразу: целый вызов, пришедший до тишины, спасаем.
         StreamVerdict::IdleTimeout => {
             trace.error("reason=stream_timeout");
+            let waited = match outcome.end {
+                StreamEnd::IdleTimeout(waited) => waited,
+                _ => crate::agent::stream::idle_timeout(),
+            };
             StreamNotes {
                 provider_error: Some(format!(
                     "Stream timed out ({}).",
-                    crate::agent::stream::idle_timeout_message()
+                    crate::agent::stream::silence_message(waited)
                 )),
                 ..StreamNotes::default()
             }
@@ -1725,7 +1729,7 @@ mod tests {
             got_stop: false,
             tool_calls: Vec::new(),
             stop_reason: None,
-            end: crate::agent::stream::StreamEnd::IdleTimeout,
+            end: crate::agent::stream::StreamEnd::IdleTimeout(std::time::Duration::from_secs(420)),
             failure: None,
             usage: None,
         };
@@ -1733,6 +1737,7 @@ mod tests {
         let notes = classify_stream(&outcome, &trace);
         let error = notes.provider_error.expect("the timeout is reported");
         assert!(error.contains("timed out"), "{error}");
+        assert!(error.contains("420s"), "the real wait is named: {error}");
     }
 
     /// Ответ, обрезанный по лимиту токенов, — это ответ. Провайдер сказал

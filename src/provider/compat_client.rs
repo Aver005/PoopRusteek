@@ -247,7 +247,7 @@ impl<P: CompatProtocol> CompatClient<P> {
         // становится понятной ошибкой (`redirect_failure`), ключ не уходит.
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
-            .read_timeout(crate::provider::provider_read_timeout())
+            .read_timeout(crate::provider::provider_client_read_timeout())
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(AppError::Http)?;
@@ -333,11 +333,31 @@ impl<P: CompatProtocol> CompatClient<P> {
     }
 }
 
+/// Шаг запроса со сроком; тишина дольше срока — отказ класса `Timeout`, как у HTTP-клиента.
+async fn within<T>(
+    wait: std::time::Duration,
+    step: impl std::future::Future<Output = AppResult<T>>,
+) -> AppResult<T> {
+    match tokio::time::timeout(wait, step).await {
+        Ok(result) => result,
+        Err(_) => Err(AppError::Upstream(Box::new(ProviderFailure {
+            class: crate::provider::failure::FailureClass::Timeout,
+            status: None,
+            message: format!("the server sent nothing for {}s", wait.as_secs()),
+            limits: None,
+        }))),
+    }
+}
+
 #[async_trait]
 impl<P: CompatProtocol> LLMProvider for CompatClient<P> {
     async fn complete(&self, request: CompletionRequest) -> AppResult<CompletionResponse> {
-        let response = self.send(&request, false).await?;
-        let body = response.bytes().await.map_err(AppError::Http)?;
+        let wait = crate::provider::provider_first_read_timeout(&request);
+        let body = within(wait, async {
+            let response = self.send(&request, false).await?;
+            response.bytes().await.map_err(AppError::Http)
+        })
+        .await?;
         P::parse_response(&body)
     }
 
@@ -346,12 +366,16 @@ impl<P: CompatProtocol> LLMProvider for CompatClient<P> {
         request: CompletionRequest,
         tx: tokio::sync::mpsc::UnboundedSender<CompletionChunk>,
     ) -> AppResult<()> {
-        let response = self.send(&request, true).await?;
+        // До первого куска сервер читает промпт: ждём по его размеру, потом — обычный срок.
+        let first_wait = crate::provider::provider_first_read_timeout(&request);
+        let response = within(first_wait, self.send(&request, true)).await?;
         let mut stream = response.bytes_stream();
         let mut buffer = SseLineBuffer::new();
         let mut state = P::StreamState::default();
+        let mut wait = first_wait;
 
-        while let Some(piece) = stream.next().await {
+        while let Some(piece) = within(wait, async { Ok(stream.next().await) }).await? {
+            wait = crate::provider::provider_read_timeout();
             let piece = piece.map_err(AppError::Http)?;
             for line in buffer.push_bytes(&piece) {
                 // Comments / `event:` lines carry nothing these protocols
@@ -383,6 +407,7 @@ impl<P: CompatProtocol> LLMProvider for CompatClient<P> {
             self.client.get(P::models_url(&self.base_url)),
             self.api_key.as_deref(),
         )
+        .timeout(crate::provider::provider_read_timeout())
         .send()
         .await
         .map_err(AppError::Http)?;
@@ -458,6 +483,20 @@ impl<P: CompatProtocol> LLMProvider for CompatClient<P> {
 #[cfg(test)]
 mod stream_error_tests {
     use super::*;
+
+    /// Свой срок вместо срока HTTP-клиента: отказ того же класса, шлюз решает так же.
+    #[tokio::test]
+    async fn a_silent_step_fails_as_a_timeout() {
+        let wait = std::time::Duration::from_millis(20);
+        let error = within(wait, std::future::pending::<AppResult<()>>())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.failure_class(),
+            Some(crate::provider::failure::FailureClass::Timeout)
+        );
+        assert!(within(wait, async { Ok(7) }).await.is_ok());
+    }
 
     /// Ошибка внутри потока раньше пропускалась как битый кусок, и её текст
     /// оставался только в журнале.

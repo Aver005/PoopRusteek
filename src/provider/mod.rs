@@ -12,6 +12,19 @@ pub fn provider_read_timeout() -> std::time::Duration {
     read_timeout_for(crate::agent::stream::idle_timeout())
 }
 
+/// То же для первого байта: сторож хода ждёт его дольше, по размеру промпта.
+pub fn provider_first_read_timeout(request: &CompletionRequest) -> std::time::Duration {
+    read_timeout_for(crate::agent::stream::first_token_timeout(
+        request.estimated_prompt_tokens(),
+    ))
+}
+
+/// Срок чтения для HTTP-клиента: не короче самого долгого ожидания первого байта.
+/// Тишину посреди ответа ловит поток сам, по [`provider_read_timeout`].
+pub fn provider_client_read_timeout() -> std::time::Duration {
+    read_timeout_for(crate::agent::stream::FIRST_TOKEN_CAP)
+}
+
 /// На полминуты короче сторожа, но не меньше его половины: при коротком сроке
 /// вычитание оставило бы провайдеру ноль.
 fn read_timeout_for(idle: std::time::Duration) -> std::time::Duration {
@@ -342,6 +355,36 @@ pub struct CompletionRequest {
     // caller invokes (`complete`/`complete_stream`); this flag only rides
     // into the OpenAI-compatible wire format (`request_to_openai`).
     pub stream: bool,
+}
+
+impl CompletionRequest {
+    /// Грубый размер промпта: сообщения, рассуждения, вызовы и схемы инструментов.
+    pub fn estimated_prompt_tokens(&self) -> u32 {
+        let messages: usize = self
+            .messages
+            .iter()
+            .map(|message| {
+                message.content.chars().count()
+                    + message
+                        .reasoning
+                        .as_deref()
+                        .map_or(0, |r| r.chars().count())
+                    + message
+                        .tool_calls
+                        .iter()
+                        .map(|call| call.name.len() + call.arguments.to_string().len())
+                        .sum::<usize>()
+            })
+            .sum();
+        let tools: usize = self
+            .tools
+            .iter()
+            .map(|tool| {
+                tool.name.len() + tool.description.len() + tool.parameters.to_string().len()
+            })
+            .sum();
+        u32::try_from((messages + tools) / 4).unwrap_or(u32::MAX)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
