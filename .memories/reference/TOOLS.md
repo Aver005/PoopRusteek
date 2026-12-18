@@ -95,7 +95,7 @@ for step in 0..max_steps:                       # default max_steps_per_turn = 2
   BeginAssistantMessage
   request = system_prompt + messages, stream=true
   provider.complete_stream(request, tx)
-  loop over chunks (idle timeout 120s, runner.rs:47):
+  loop over chunks (agent::stream::collect; first chunk: first_token_timeout = 180s + 4s per 1k prompt tokens, cap 30 min; after it idle_timeout 120s):
       full_response += chunk
       stream_visible_text(full_response) → emit AgentChunk deltas (hides partial tool tags)
       break on finish_reason == "stop"

@@ -1,5 +1,9 @@
 # STATE
 > Live project snapshot. Update on every meaningful change.
+> **2026-12-18 — первый токен по размеру промпта.** `first_token_timeout`:
+> 180 с + 4 с на 1 тыс. токенов, потолок 30 мин; после первого куска — 120 с.
+> `CompatClient` держит сроки шагов сам. Шлюз (300 с) и `/serve` не тронуты.
+> 2347 тестов. `JOURNAL/2026-12-18-first-token-wait.md`.
 > **2026-12-17 — провайдеры, подтверждение, t/s.** Правка записи
 > `[[providers]]` по `e` (`provider_form.rs`), строка «+ Add a provider»;
 > окно подтверждения шире, с номерами и вариантом `Grant::Bypass`, `/bypass`;
