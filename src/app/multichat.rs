@@ -516,7 +516,7 @@ impl App {
             return;
         }
         let Some(provider) = chat.provider.clone() else {
-            self.state.status_message = "No provider configured — cannot compact.".to_string();
+            self.announce("No provider configured — cannot compact.");
             return;
         };
         let mode = crate::context::modes::CompactMode::from_number(
@@ -602,21 +602,23 @@ impl App {
         status: String,
     ) {
         let mut status = status;
-        if let Some(target) = self.state.conversations.get_mut(conversation) {
-            match (target.end_compaction(), messages) {
-                (Some(base), Some(rebuilt)) => match target.swap_compacted(base, rebuilt) {
-                    Some(0) => {}
-                    Some(extra) => status = format!("{status}; kept {extra} newer message(s)"),
-                    None => {
-                        status = "Compaction dropped: this chat's history changed while it ran."
-                            .to_string();
-                    }
-                },
-                (Some(_), None) => {}
-                // Флага нет — прогон отменили, его история заведомо устарела.
-                (None, _) => status = "Compaction dropped: it was cancelled.".to_string(),
-            }
+        let Some(target) = self.state.conversations.get_mut(conversation) else {
+            return;
+        };
+        match (target.end_compaction(), messages) {
+            (Some(base), Some(rebuilt)) => match target.swap_compacted(base, rebuilt) {
+                Some(0) => {}
+                Some(extra) => status = format!("{status}; kept {extra} newer message(s)"),
+                None => {
+                    status =
+                        "Compaction dropped: this chat's history changed while it ran.".to_string();
+                }
+            },
+            (Some(_), None) => {}
+            // Флага нет — прогон отменили, его история заведомо устарела.
+            (None, _) => status = "Compaction dropped: it was cancelled.".to_string(),
         }
+        target.push_ui_note(ChatMessage::ui_system(&status));
         if conversation == self.state.conversations.focused_id() {
             self.state.status_message = status;
         }

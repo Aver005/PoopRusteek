@@ -185,6 +185,23 @@ impl Conversation {
     pub fn deliver_note(&mut self, note: ChatMessage) {
         if self.is_busy() && !note.ui_only {
             self.deferred.push(note);
+        } else if note.ui_only {
+            self.push_ui_note(note);
+        } else {
+            self.messages.push(note);
+        }
+    }
+
+    /// Заметка для человека в ленту. Пока ответ пишется, она встаёт перед ним:
+    /// поток дописывает только последнее сообщение и иначе пропал бы.
+    pub fn push_ui_note(&mut self, note: ChatMessage) {
+        let open = self.generation.active
+            && self.compacting.is_none()
+            && self.messages.last().is_some_and(|m| {
+                m.role == crate::provider::Role::Assistant && m.tool_calls.is_empty()
+            });
+        if open {
+            self.messages.insert(self.messages.len() - 1, note);
         } else {
             self.messages.push(note);
         }
@@ -567,6 +584,33 @@ fn fold_thought(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Заметка посреди потока встаёт перед открытым ответом: поток дописывает последнее.
+    #[test]
+    fn a_ui_note_during_a_stream_goes_above_the_open_reply() {
+        let mut conv = Conversation::fresh_main(None);
+        conv.messages.push(ChatMessage::user("go"));
+        conv.generation.active = true;
+        conv.begin_assistant_message();
+        conv.push_ui_note(ChatMessage::ui_system("switched to b"));
+        conv.append_chunk("answer");
+        assert_eq!(conv.messages[1].content, "switched to b");
+        assert_eq!(conv.messages[2].content, "answer");
+
+        conv.generation.active = false;
+        conv.push_ui_note(ChatMessage::ui_system("after"));
+        assert_eq!(conv.messages[3].content, "after", "без хода — в конец");
+    }
+
+    /// Компакция держит снимок длины: заметка не должна сдвигать историю под ней.
+    #[test]
+    fn a_ui_note_during_compaction_is_appended() {
+        let mut conv = Conversation::fresh_main(None);
+        conv.messages.push(ChatMessage::assistant("old reply"));
+        conv.begin_compaction(1, std::time::Instant::now());
+        conv.push_ui_note(ChatMessage::ui_system("note"));
+        assert_eq!(conv.messages[1].content, "note");
+    }
 
     #[test]
     fn a_thought_folds_to_its_last_sentence() {

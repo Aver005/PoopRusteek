@@ -61,6 +61,16 @@ fn consume_terminal_restore_request() -> bool {
     TERMINAL_RESTORE_REQUESTED.swap(false, Ordering::SeqCst)
 }
 
+/// События хода, которые остаются в ленте, а не только в строке состояния.
+fn history_note(event: &AgentEvent) -> Option<String> {
+    match event {
+        AgentEvent::ToolOutputCleared { .. }
+        | AgentEvent::SessionReset { .. }
+        | AgentEvent::StepsSummarized { .. } => status_for(event),
+        _ => None,
+    }
+}
+
 /// Строка состояния для события — или `None`, если сказать нечего.
 /// Чистая: разница фокуса и фона лишь в том, зовут её или нет.
 fn status_for(event: &AgentEvent) -> Option<String> {
@@ -562,8 +572,7 @@ impl AppState {
     pub fn push_ui_system(&mut self, content: &str) {
         let content = crate::secrets::redact::redact(content);
         self.focused_mut()
-            .messages
-            .push(ChatMessage::ui_system(&content));
+            .push_ui_note(ChatMessage::ui_system(&content));
     }
 
     /// Reset the focused conversation's chat view: wipe its messages and
@@ -1020,10 +1029,7 @@ impl App {
     /// operation's outcome (was copy-pasted across seven event arms).
     pub(crate) fn announce(&mut self, message: impl Into<String>) {
         let message = message.into();
-        self.state
-            .focused_mut()
-            .messages
-            .push(ChatMessage::ui_system(&message));
+        self.state.push_ui_system(&message);
         self.state.status_message = message;
     }
 
@@ -1269,8 +1275,10 @@ impl App {
             from, to, class, ..
         } = &event
         {
-            self.state.status_message =
-                format!("{from} failed ({}), switched to {to}", class.code());
+            self.announce(format!(
+                "{from} failed ({}), switched to {to}",
+                class.code()
+            ));
         }
         self.on_gateway_event_view(&event);
     }
@@ -1298,6 +1306,10 @@ impl App {
         };
         let background = conversation.is_background_kind();
         let end = reduce::apply(conversation, &event);
+        // Компакция посреди хода меняет то, что видит модель: это событие истории.
+        if let Some(note) = history_note(&event) {
+            conversation.push_ui_note(ChatMessage::ui_system(&note));
+        }
         // Профиль записан: права и секция промпта — со следующего хода.
         if let AgentEvent::Message(message) = &event
             && message.name.as_deref() == Some(crate::tools::gate::PROFILE_TOOL)
@@ -1388,7 +1400,7 @@ impl App {
         // The aborted task may have been a `/compact`: drop its claim here, or
         // the command stays refused for this chat forever.
         self.state.focused_mut().compacting = None;
-        self.state.status_message = match (killed, queued) {
+        let cancelled = match (killed, queued) {
             (0, 0) => "Cancelled".to_string(),
             (0, n) => format!("Cancelled; {n} queued message(s) returned to the input"),
             (k, 0) => format!("Cancelled; killed {k} background process(es)"),
@@ -1396,6 +1408,7 @@ impl App {
                 "Cancelled; killed {k} background process(es), {n} queued message(s) returned to the input"
             ),
         };
+        self.announce(cancelled);
         self.state.needs_terminal_restore = true;
         {
             let focused = self.state.focused_mut();
