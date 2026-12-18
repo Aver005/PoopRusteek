@@ -3,7 +3,7 @@ use crate::agent::repeat_guard::{RepeatGuard, stuck_message};
 use crate::agent::retry::{MAX_EMPTY_RESPONSE_RETRIES, MAX_MALFORMED_TOOL_RETRIES, RetryBudget};
 use crate::agent::stream::{StreamEnd, StreamOutcome, StreamVerdict, collect_stream};
 use crate::agent::tool_parser::{
-    ParseCtx, ParsedReply, StreamTextTracker, ToolCatalog, parse_step, parse_text,
+    ParseCtx, ParsedReply, ReasoningTracker, StreamTextTracker, ToolCatalog, parse_step, parse_text,
 };
 use crate::agent::tools_step::{ToolExecContext, run_tool_calls};
 use crate::agent::trace::{self, StepTrace};
@@ -1063,6 +1063,7 @@ async fn stream_step(
 ) -> StreamOutcome {
     let mut streamed_visible = String::new();
     let mut visible_tracker = StreamTextTracker::default();
+    let mut reasoning_tracker = ReasoningTracker::default();
     let progress_tx = event_tx.clone();
     let mut meter = SpeedMeter::default();
     let outcome = collect_stream(provider, request, |full_response| {
@@ -1094,6 +1095,13 @@ async fn stream_step(
             });
         }
         streamed_visible = next_visible;
+        let thought = reasoning_tracker.delta(full_response);
+        if !thought.is_empty() {
+            let _ = progress_tx.send(AppEvent::Agent {
+                conversation,
+                event: AgentEvent::Reasoning(thought),
+            });
+        }
     })
     .await;
     // Точное число вывода — из расхода сервера, если он его прислал.

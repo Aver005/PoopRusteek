@@ -43,6 +43,8 @@ pub struct Glyphs {
     pub gauge_empty: &'static str,
     /// Курсор набираемого ответа.
     pub caret: &'static str,
+    /// Полоса слева от рассуждения шага.
+    pub thought: &'static str,
 }
 
 pub static UNICODE: Glyphs = Glyphs {
@@ -75,6 +77,7 @@ pub static UNICODE: Glyphs = Glyphs {
     gauge_est: "\u{2592}",
     gauge_empty: "\u{2591}",
     caret: "\u{258D}",
+    thought: "\u{250A}",
 };
 
 /// Только ASCII и знаки, которые есть в CP437 (рамки `─ │ ├ └`, `·`, стрелки):
@@ -106,6 +109,7 @@ pub static ASCII: Glyphs = Glyphs {
     gauge_est: "+",
     gauge_empty: "-",
     caret: "_",
+    thought: ":",
 };
 
 thread_local! {

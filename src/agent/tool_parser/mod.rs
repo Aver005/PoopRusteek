@@ -8,7 +8,7 @@ mod scan;
 mod visible;
 
 pub use catalog::ToolCatalog;
-pub use visible::{StreamTextTracker, strip_thinking_only};
+pub use visible::{ReasoningTracker, StreamTextTracker, strip_thinking_only};
 
 use serde_json::Value;
 

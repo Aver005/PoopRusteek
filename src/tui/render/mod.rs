@@ -14,7 +14,7 @@ mod approval;
 mod attach;
 mod chrome;
 mod composer;
-mod dock;
+pub(crate) mod dock;
 mod footer;
 mod header;
 mod layout;

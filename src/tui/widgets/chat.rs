@@ -7,6 +7,7 @@
 
 use crate::app::AppState;
 use crate::provider::{ChatMessage, Role, estimate_tokens};
+use crate::tui::render::dock;
 use crate::tui::theme::Theme;
 use ratatui::{
     Frame,
@@ -36,6 +37,8 @@ struct CacheKey {
     message_index: usize,
     content_len: usize,
     wrap_width: u16,
+    /// [`Decor::flags`]: время и черта дня меняют число строк.
+    flags: u8,
 }
 
 /// Cached render output for one assistant message at one wrap width.
@@ -172,18 +175,111 @@ fn wrapped_row_count(lines: Vec<Line<'_>>, width: usize) -> usize {
     count.max(1)
 }
 
+/// Время хранится в UTC, показывается в поясе машины.
 fn format_time(rfc3339: &str) -> String {
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(rfc3339) {
-        dt.format("%H:%M:%S").to_string()
+        dt.with_timezone(&chrono::Local)
+            .format("%H:%M:%S")
+            .to_string()
     } else {
         rfc3339.chars().take(8).collect()
     }
 }
 
+/// Разрыв в секундах, после которого у сообщения появляется время.
+const TIME_GAP_SECS: i64 = 30;
+
+/// Что лента добавляет сообщению по соседству: время и черту нового дня.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Decor {
+    time: bool,
+    new_day: bool,
+}
+
+impl Decor {
+    fn flags(self) -> u8 {
+        u8::from(self.time) | (u8::from(self.new_day) << 1)
+    }
+
+    /// Подпись времени, если она положена.
+    fn time_label(self, msg: &ChatMessage) -> Option<String> {
+        self.time.then(|| format_time(&msg.created_at))
+    }
+}
+
+/// Время у сообщения — после разрыва больше [`TIME_GAP_SECS`] (у человека всегда),
+/// черта — когда между соседями сменились сутки.
+fn decorations(messages: &[ChatMessage]) -> Vec<Decor> {
+    // Пояс берётся раз на кадр: перевод каждой метки через `Local` дорог на Windows.
+    let offset = *chrono::Local::now().offset();
+    let mut previous: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+    messages
+        .iter()
+        .map(|msg| {
+            let Ok(at) = chrono::DateTime::parse_from_rfc3339(&msg.created_at) else {
+                return Decor::default();
+            };
+            let decor = match previous {
+                None => Decor {
+                    time: true,
+                    new_day: false,
+                },
+                Some(before) => Decor {
+                    time: msg.role == Role::User || (at - before).num_seconds() > TIME_GAP_SECS,
+                    new_day: before.with_timezone(&offset).date_naive()
+                        != at.with_timezone(&offset).date_naive(),
+                },
+            };
+            previous = Some(at);
+            decor
+        })
+        .collect()
+}
+
+/// Черта нового дня перед сообщением.
+fn day_divider(msg: &ChatMessage, theme: &Theme) -> Line<'static> {
+    let date = chrono::DateTime::parse_from_rfc3339(&msg.created_at)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%a, %d %b %Y")
+                .to_string()
+        })
+        .unwrap_or_default();
+    let rule = crate::tui::glyphs::get().heavy_rule.repeat(2);
+    Line::from(vec![
+        Span::styled(
+            format!(" {rule} "),
+            Style::default().fg(theme.border).bg(theme.bg),
+        ),
+        Span::styled(date, Style::default().fg(theme.text_dim).bg(theme.bg)),
+        Span::styled(
+            format!(" {rule}"),
+            Style::default().fg(theme.border).bg(theme.bg),
+        ),
+    ])
+}
+
+/// Строк под черту дня вместе с пустой строкой после неё.
+fn divider_rows(msg: &ChatMessage, decor: Decor, wrap_width: u16, theme: &Theme) -> usize {
+    if !decor.new_day {
+        return 0;
+    }
+    wrapped_row_count(vec![day_divider(msg, theme)], wrap_width as usize) + 1
+}
+
 /// `lead` выравнивает подпись по тексту: у пользователя текст с полем в пробел, у ответа без.
-fn meta_line(msg: &ChatMessage, tokens: u32, theme: &Theme, lead: &str) -> Line<'static> {
-    let time = format_time(&msg.created_at);
-    let mut parts = vec![format!("{lead}{time}  {tokens} tok")];
+fn meta_line(
+    msg: &ChatMessage,
+    tokens: u32,
+    theme: &Theme,
+    lead: &str,
+    time: bool,
+) -> Line<'static> {
+    let mut parts = Vec::new();
+    if time {
+        parts.push(format_time(&msg.created_at));
+    }
+    parts.push(format!("{tokens} tok"));
     if msg.think_elapsed_secs > 0.0 {
         parts.push(format!("think {:.1}s", msg.think_elapsed_secs));
     }
@@ -194,7 +290,7 @@ fn meta_line(msg: &ChatMessage, tokens: u32, theme: &Theme, lead: &str) -> Line<
             msg.references_count
         ));
     }
-    let meta = parts.join("  ");
+    let meta = format!("{lead}{}", parts.join("  "));
     Line::from(vec![Span::styled(
         meta,
         Style::default().fg(theme.text_dim).bg(theme.bg),
@@ -211,6 +307,7 @@ fn with_assistant_cached<R>(
     msg: &ChatMessage,
     wrap_width: u16,
     theme: &Theme,
+    decor: Decor,
     f: impl FnOnce(&CachedMsg, u32) -> R,
 ) -> R {
     let content = msg.visible_content();
@@ -219,6 +316,7 @@ fn with_assistant_cached<R>(
         message_index,
         content_len: content.len(),
         wrap_width,
+        flags: decor.flags(),
     };
     let fp = fingerprint(content);
 
@@ -244,7 +342,7 @@ fn with_assistant_cached<R>(
         };
         let wrapped_rows = wrapped_row_count(rendered_lines.clone(), wrap_width as usize);
         let meta_rows = wrapped_row_count(
-            vec![meta_line(msg, token_estimate, theme, "")],
+            vec![meta_line(msg, token_estimate, theme, "", decor.time)],
             wrap_width as usize,
         );
 
@@ -278,14 +376,15 @@ fn role_tag(msg: &ChatMessage) -> u64 {
 }
 
 /// Build the display lines for a non-assistant bubble (user/system/tool)
-/// or the empty-assistant "Thinking..." placeholder — everything except the
-/// cached-markdown assistant path. Pure line construction; the caller
-/// appends the shared trailing blank line.
+/// or a closed step without text (its folded thought, or nothing) — everything
+/// except the cached-markdown assistant path and the live step. Pure line
+/// construction; the caller appends the shared trailing blank line.
 fn build_segment_lines(
     conversation_id: u64,
     index: usize,
     msg: &ChatMessage,
     theme: &Theme,
+    decor: Decor,
 ) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     match msg.role {
@@ -297,17 +396,20 @@ fn build_segment_lines(
                 )]));
             }
             let tokens = cached_token_estimate(conversation_id, index, msg);
-            lines.push(meta_line(msg, tokens, theme, " "));
+            lines.push(meta_line(msg, tokens, theme, " ", true));
         }
         Role::Assistant => {
-            // Only the empty-content placeholder goes through here; the
-            // markdown path is `with_assistant_cached`.
-            let mut head = assistant_header(msg, theme);
-            head.push(Span::styled(
-                " Thinking\u{2026}",
-                Style::default().fg(theme.text_dim),
-            ));
-            lines.push(Line::from(head));
+            // Закрытый шаг без текста: его рассуждение одной строкой, или ничего.
+            if let Some(thought) = msg.thought.as_deref() {
+                let mut line = thought_line(thought, theme);
+                if let Some(time) = decor.time_label(msg) {
+                    line.spans.push(Span::styled(
+                        format!("  {time}"),
+                        Style::default().fg(theme.text_dim).bg(theme.bg),
+                    ));
+                }
+                lines.push(line);
+            }
         }
         Role::System if msg.status.as_deref() == Some(crate::app::gateway_view::SEAM_STATUS) => {
             // Шов: тонкая строка о смене аккаунта, чтобы человек видел, кто отвечал.
@@ -352,9 +454,90 @@ fn build_segment_lines(
                 }
             }
         }
-        Role::Tool => lines.extend(super::tool_block::tool_lines(msg, theme)),
+        Role::Tool => lines.extend(super::tool_block::tool_lines(
+            msg,
+            theme,
+            decor.time_label(msg).as_deref(),
+        )),
     }
     lines
+}
+
+/// Рассуждение шага: тусклая полоса и текст курсивом.
+fn thought_line(text: &str, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            format!(" {} ", crate::tui::glyphs::get().thought),
+            Style::default().fg(theme.border).bg(theme.bg),
+        ),
+        Span::styled(
+            text.to_string(),
+            Style::default()
+                .fg(theme.text_dim)
+                .bg(theme.bg)
+                .add_modifier(Modifier::ITALIC),
+        ),
+    ])
+}
+
+/// Живой шаг без текста: хвост рассуждения или «Thinking…», счётчики хода справа.
+fn live_lines(
+    msg: &ChatMessage,
+    state: &AppState,
+    width: u16,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let generation = &state.focused().generation;
+    let spin = crate::tui::glyphs::get().spin(generation.animation_tick);
+    let elapsed = generation
+        .start_time
+        .map_or(0, |start| start.elapsed().as_secs());
+    let mut counters = dock::clock(elapsed);
+    let tokens = generation.streamed_tokens();
+    if tokens > 0 {
+        counters = format!("{} tok \u{00B7} {counters}", dock::compact_count(tokens));
+    }
+    let tail = msg
+        .thought
+        .as_deref()
+        .and_then(|text| text.lines().rev().map(str::trim).find(|l| !l.is_empty()));
+    let Some(tail) = tail else {
+        return vec![Line::from(vec![
+            Span::styled(
+                format!(" {spin} "),
+                Style::default().fg(theme.accent).bg(theme.bg),
+            ),
+            Span::styled(
+                "Thinking\u{2026}",
+                Style::default().fg(theme.text_dim).bg(theme.bg),
+            ),
+            Span::styled(
+                format!("  {counters}"),
+                Style::default().fg(theme.text_dim).bg(theme.bg),
+            ),
+        ])];
+    };
+    // Одна строка: виден конец мысли, начало уходит за многоточие.
+    let room = usize::from(width)
+        .saturating_sub(counters.chars().count() + 6)
+        .max(10);
+    let count = tail.chars().count();
+    let shown = if count > room {
+        let skip = count - room + 1;
+        format!("\u{2026}{}", tail.chars().skip(skip).collect::<String>())
+    } else {
+        tail.to_string()
+    };
+    let mut line = thought_line(&crate::util::one_line_label(&shown, room), theme);
+    line.spans[0] = Span::styled(
+        format!(" {spin} "),
+        Style::default().fg(theme.accent).bg(theme.bg),
+    );
+    line.spans.push(Span::styled(
+        format!("  {counters}"),
+        Style::default().fg(theme.text_dim).bg(theme.bg),
+    ));
+    vec![line]
 }
 
 /// Заголовок ответа ассистента: тонкая полоса цвета состояния и имя модели.
@@ -393,25 +576,29 @@ fn is_markdown_assistant(msg: &ChatMessage) -> bool {
 }
 
 /// Total wrapped rows one message occupies in the transcript, including its
-/// trailing blank separator line. Row counts are cached; the row math is
-/// identical to what the materializing pass produces (assistant header
-/// counted as one row, exactly as before).
+/// trailing blank separator line and the day divider before it. Row counts
+/// are cached; the row math is identical to what the materializing pass
+/// produces (assistant header counted as one row, exactly as before).
 fn message_rows(
     conversation_id: u64,
     index: usize,
     msg: &ChatMessage,
     wrap_width: u16,
     theme: &Theme,
+    decor: Decor,
 ) -> usize {
+    let divider = divider_rows(msg, decor, wrap_width, theme);
     if is_markdown_assistant(msg) {
-        return with_assistant_cached(
-            conversation_id,
-            index,
-            msg,
-            wrap_width,
-            theme,
-            |cached, _| 1 + cached.wrapped_rows + cached.meta_rows + 1,
-        );
+        return divider
+            + with_assistant_cached(
+                conversation_id,
+                index,
+                msg,
+                wrap_width,
+                theme,
+                decor,
+                |cached, _| 1 + cached.wrapped_rows + cached.meta_rows + 1,
+            );
     }
 
     let content = msg.visible_content();
@@ -420,24 +607,43 @@ fn message_rows(
         message_index: index,
         content_len: content.len(),
         wrap_width,
+        flags: decor.flags(),
     };
-    let fp = fingerprint(content) ^ (role_tag(msg) << 60);
+    // Свёрнутое рассуждение меняется вместе с сообщением: оно тоже в отпечатке.
+    let thought = msg.thought.as_deref().unwrap_or("");
+    let fp = fingerprint(content) ^ fingerprint(thought).rotate_left(7) ^ (role_tag(msg) << 60);
 
-    ROWS_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((cached_fp, rows)) = cache.get(&key)
-            && *cached_fp == fp
-        {
-            return *rows;
-        }
-        if cache.len() > MAX_CACHE_ENTRIES {
-            cache.clear();
-        }
-        let segment = build_segment_lines(conversation_id, index, msg, theme);
-        let rows = wrapped_row_count(segment, wrap_width as usize) + 1;
-        cache.insert(key, (fp, rows));
-        rows
-    })
+    divider
+        + ROWS_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some((cached_fp, rows)) = cache.get(&key)
+                && *cached_fp == fp
+            {
+                return *rows;
+            }
+            if cache.len() > MAX_CACHE_ENTRIES {
+                cache.clear();
+            }
+            let segment = build_segment_lines(conversation_id, index, msg, theme, decor);
+            // Шаг без текста и без рассуждения в ленте не занимает места.
+            let rows = if segment.is_empty() {
+                0
+            } else {
+                wrapped_row_count(segment, wrap_width as usize) + 1
+            };
+            cache.insert(key, (fp, rows));
+            rows
+        })
+}
+
+/// Живой шаг: последнее сообщение, пустой ответ, и ход идёт. Его строки
+/// меняются каждый кадр, поэтому в кэш не попадают.
+fn is_live_step(state: &AppState, index: usize, msg: &ChatMessage) -> bool {
+    let conversation = state.focused();
+    msg.role == Role::Assistant
+        && msg.content.is_empty()
+        && conversation.generation.active
+        && index + 1 == conversation.messages.len()
 }
 
 pub fn render_chat(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
@@ -445,6 +651,7 @@ pub fn render_chat(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
     let conversation_id = state.conversations.focused_id().0;
     let wrap_width = area.width;
     let messages = &state.focused().messages;
+    let decor = decorations(messages);
 
     // Counting pass: cached wrapped row counts only — no line building, no
     // cloning — so scroll math stays exact while off-screen messages cost
@@ -453,7 +660,16 @@ pub fn render_chat(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
     let mut rows_per_msg = Vec::with_capacity(messages.len());
     let mut total_rows = 0usize;
     for (index, msg) in messages.iter().enumerate() {
-        let rows = message_rows(conversation_id, index, msg, wrap_width, theme);
+        let rows = if is_live_step(state, index, msg) {
+            divider_rows(msg, decor[index], wrap_width, theme)
+                + wrapped_row_count(
+                    live_lines(msg, state, wrap_width, theme),
+                    wrap_width as usize,
+                )
+                + 1
+        } else {
+            message_rows(conversation_id, index, msg, wrap_width, theme, decor[index])
+        };
         row_starts.push(total_rows);
         rows_per_msg.push(rows);
         total_rows += rows;
@@ -484,6 +700,11 @@ pub fn render_chat(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
             found_first_visible = true;
             local_offset = top_row - start;
         }
+        let decor = decor[index];
+        if decor.new_day {
+            lines.push(day_divider(msg, theme));
+            lines.push(Line::from(""));
+        }
 
         if is_markdown_assistant(msg) {
             let (md_lines, tokens) = with_assistant_cached(
@@ -492,6 +713,7 @@ pub fn render_chat(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
                 msg,
                 wrap_width,
                 theme,
+                decor,
                 |cached, tokens| (cached.lines.clone(), tokens),
             );
             lines.push(Line::from(assistant_header(msg, theme)));
@@ -509,9 +731,17 @@ pub fn render_chat(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
                 ));
             }
             lines.extend(md_lines);
-            lines.push(meta_line(msg, tokens, theme, ""));
+            lines.push(meta_line(msg, tokens, theme, "", decor.time));
         } else {
-            lines.extend(build_segment_lines(conversation_id, index, msg, theme));
+            let segment = if is_live_step(state, index, msg) {
+                live_lines(msg, state, wrap_width, theme)
+            } else {
+                build_segment_lines(conversation_id, index, msg, theme, decor)
+            };
+            if segment.is_empty() {
+                continue;
+            }
+            lines.extend(segment);
         }
         lines.push(Line::from(""));
     }
@@ -686,7 +916,10 @@ mod tests {
         let theme = Theme::default_dark();
         let msg = ChatMessage::user("one\ntwo");
         // 2 content lines + meta line + trailing blank separator.
-        assert_eq!(message_rows(777_001, 0, &msg, 80, &theme), 4);
+        assert_eq!(
+            message_rows(777_001, 0, &msg, 80, &theme, Decor::default()),
+            4
+        );
     }
 
     #[test]
@@ -694,23 +927,68 @@ mod tests {
         let theme = Theme::default_dark();
         let msg = ChatMessage::assistant("hello");
         // header + 1 markdown line + meta line + trailing blank.
-        assert_eq!(message_rows(777_002, 0, &msg, 80, &theme), 4);
+        assert_eq!(
+            message_rows(777_002, 0, &msg, 80, &theme, Decor::default()),
+            4
+        );
     }
 
     #[test]
-    fn message_rows_empty_assistant_is_thinking_placeholder() {
+    fn a_closed_step_without_text_takes_no_rows_unless_it_has_a_thought() {
         let theme = Theme::default_dark();
-        let msg = ChatMessage::assistant("");
-        // one "Thinking..." line + trailing blank.
-        assert_eq!(message_rows(777_003, 0, &msg, 80, &theme), 2);
+        let mut msg = ChatMessage::assistant("");
+        assert_eq!(
+            message_rows(777_003, 0, &msg, 80, &theme, Decor::default()),
+            0
+        );
+        msg.thought = Some("Let me check the client.".to_string());
+        // строка рассуждения + пустая строка после неё.
+        assert_eq!(
+            message_rows(777_005, 0, &msg, 80, &theme, Decor::default()),
+            2
+        );
+    }
+
+    fn at(role: Role, rfc3339: &str) -> ChatMessage {
+        let mut msg = ChatMessage::new(role, "x");
+        msg.created_at = rfc3339.to_string();
+        msg
+    }
+
+    #[test]
+    fn time_shows_after_a_gap_and_always_for_the_person() {
+        let messages = [
+            at(Role::User, "2026-12-18T10:00:00+00:00"),
+            at(Role::Assistant, "2026-12-18T10:00:10+00:00"),
+            at(Role::Tool, "2026-12-18T10:00:41+00:00"),
+            at(Role::Tool, "2026-12-18T10:00:50+00:00"),
+            at(Role::User, "2026-12-18T10:00:55+00:00"),
+        ];
+        let times: Vec<bool> = decorations(&messages).iter().map(|d| d.time).collect();
+        assert_eq!(times, [true, false, true, false, true]);
+    }
+
+    #[test]
+    fn a_new_day_puts_a_divider_before_the_message() {
+        let messages = [
+            at(Role::User, "2026-12-17T10:00:00+00:00"),
+            at(Role::User, "2026-12-19T10:00:00+00:00"),
+        ];
+        let decor = decorations(&messages);
+        assert!(!decor[0].new_day, "no divider before the first message");
+        assert!(decor[1].new_day);
+        let theme = Theme::default_dark();
+        let plain = message_rows(777_006, 1, &messages[1], 80, &theme, Decor::default());
+        let with = message_rows(777_006, 1, &messages[1], 80, &theme, decor[1]);
+        assert_eq!(with, plain + 2, "divider and a blank line");
     }
 
     #[test]
     fn message_rows_stable_across_calls() {
         let theme = Theme::default_dark();
         let msg = ChatMessage::user("cached row count probe");
-        let first = message_rows(777_004, 0, &msg, 60, &theme);
-        let second = message_rows(777_004, 0, &msg, 60, &theme);
+        let first = message_rows(777_004, 0, &msg, 60, &theme, Decor::default());
+        let second = message_rows(777_004, 0, &msg, 60, &theme, Decor::default());
         assert_eq!(first, second);
     }
 

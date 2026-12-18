@@ -75,7 +75,37 @@ fn exit_label(exit: Option<Exit>) -> Option<String> {
     }
 }
 
-pub(super) fn tool_lines(msg: &ChatMessage, theme: &Theme) -> Vec<Line<'static>> {
+/// Имя инструмента для человека: `mcp__playwright__browser_click` → `playwright · browser click`.
+/// Подпись суб-агента (`агент › имя`) сохраняется.
+pub(crate) fn tool_title(name: &str) -> String {
+    use crate::agent::sub_agent::LABEL_SEPARATOR;
+    if let Some((label, inner)) = name.rsplit_once(LABEL_SEPARATOR) {
+        return format!("{label}{LABEL_SEPARATOR}{}", tool_title(inner));
+    }
+    let Some(rest) = name.strip_prefix(crate::mcp::MCP_TOOL_PREFIX) else {
+        return name.to_string();
+    };
+    match rest.split_once("__") {
+        Some((server, tool)) => format!("{server} \u{00B7} {}", tool.replace('_', " ")),
+        None => rest.replace('_', " "),
+    }
+}
+
+/// Сколько строк в выводе — для свёрнутого блока.
+fn lines_label(count: usize) -> String {
+    match count {
+        0 => "no output".to_string(),
+        1 => "1 line".to_string(),
+        n => format!("{n} lines"),
+    }
+}
+
+/// `time` — подпись времени, когда лента решила её показать.
+pub(super) fn tool_lines(
+    msg: &ChatMessage,
+    theme: &Theme,
+    time: Option<&str>,
+) -> Vec<Line<'static>> {
     let glyph = crate::tui::glyphs::get();
     let name = msg.name.as_deref().unwrap_or("unknown");
     let view = shape(msg);
@@ -85,7 +115,18 @@ pub(super) fn tool_lines(msg: &ChatMessage, theme: &Theme) -> Vec<Line<'static>>
         theme.success
     };
     let bg = theme.bg;
+    let shell = is_shell(name);
+    let summary = msg.call_summary.as_deref().unwrap_or("");
+    let body = &view.body;
+    let empty = body.iter().all(|l| l.trim().is_empty());
+    // Удачный вызов не оболочки сворачивается в строку: его вывод читает модель, а не человек.
+    let folded = !view.failed && !shell && !msg.whole_result;
 
+    let title = if shell && !summary.is_empty() {
+        "$".to_string()
+    } else {
+        tool_title(name)
+    };
     let mut head = vec![
         Span::styled(
             format!(" {} ", glyph.outcome(view.failed)),
@@ -95,13 +136,19 @@ pub(super) fn tool_lines(msg: &ChatMessage, theme: &Theme) -> Vec<Line<'static>>
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            name.to_string(),
+            title,
             Style::default()
                 .fg(theme.accent)
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ),
     ];
+    if !summary.is_empty() {
+        head.push(Span::styled(
+            format!(" {summary}"),
+            Style::default().fg(theme.fg).bg(bg),
+        ));
+    }
     if let Some(label) = exit_label(view.exit) {
         head.push(Span::styled(
             format!("  {label}"),
@@ -113,20 +160,31 @@ pub(super) fn tool_lines(msg: &ChatMessage, theme: &Theme) -> Vec<Line<'static>>
             Style::default().fg(theme.error).bg(bg),
         ));
     }
+    let mut info = Vec::new();
+    if folded {
+        let count = msg.content.lines().filter(|l| !l.trim().is_empty()).count();
+        info.push(lines_label(count));
+    } else if empty {
+        info.push(lines_label(0));
+    }
+    info.extend(time.map(str::to_string));
+    if !info.is_empty() {
+        head.push(Span::styled(
+            format!("  {}", info.join("  ")),
+            Style::default().fg(theme.text_dim).bg(bg),
+        ));
+    }
     let mut lines = vec![Line::from(head)];
-
-    let body = &view.body;
-    if body.iter().all(|l| l.trim().is_empty()) {
-        lines.push(dim_line("   (no output)".to_string(), theme));
+    if folded || empty {
         return lines;
     }
+
     let total = body.len();
-    let tail = is_shell(name);
     // Команда падает с `is_error`, поэтому хвост нужен и ей: итог теста стоит в конце.
-    let shown = match (tail, view.failed) {
+    let shown = match (shell, view.failed) {
         (true, true) => total.min(FAILED_TAIL_LINES),
-        (false, _) if msg.tool_error => total.min(ERROR_MAX_LINES),
-        _ => total.min(PREVIEW_LINES),
+        (true, false) => total.min(PREVIEW_LINES),
+        (false, _) => total.min(ERROR_MAX_LINES),
     };
     let text_color = if view.failed {
         theme.error
@@ -134,7 +192,7 @@ pub(super) fn tool_lines(msg: &ChatMessage, theme: &Theme) -> Vec<Line<'static>>
         theme.text_soft
     };
     // Команды показывают конец вывода, остальные инструменты — начало.
-    let (skipped_before, window) = if tail {
+    let (skipped_before, window) = if shell {
         (total - shown, &body[total - shown..])
     } else {
         (0, &body[..shown])
@@ -151,7 +209,7 @@ pub(super) fn tool_lines(msg: &ChatMessage, theme: &Theme) -> Vec<Line<'static>>
             Span::styled((*text).to_string(), Style::default().fg(text_color).bg(bg)),
         ]));
     }
-    if !tail && total > shown {
+    if !shell && total > shown {
         lines.push(dim_line(
             format!("   \u{2026} {} more lines", total - shown),
             theme,
@@ -213,7 +271,7 @@ mod tests {
         let view = shape(&msg);
         assert_eq!(view.exit, Some(Exit::Code(101)));
         assert!(view.failed);
-        let rendered = text(&tool_lines(&msg, &Theme::default()));
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
         assert!(rendered.contains("exit 101"), "{rendered}");
         assert!(rendered.contains("40 passed; 1 failed"), "{rendered}");
         assert!(rendered.contains("earlier lines"), "{rendered}");
@@ -230,7 +288,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let msg = real("bash", &output, false);
-        let rendered = text(&tool_lines(&msg, &Theme::default()));
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
         assert!(rendered.contains("line 49"), "{rendered}");
         assert!(
             rendered.contains("47 earlier lines"),
@@ -245,7 +303,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let msg = ChatMessage::tool_with_display("id", "edit", &output, &output, true);
-        let rendered = text(&tool_lines(&msg, &Theme::default()));
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
         assert!(rendered.contains("problem 0"), "{rendered}");
         assert!(!rendered.contains("problem 59"), "{rendered}");
     }
@@ -261,7 +319,7 @@ mod tests {
         assert!(view.failed);
         assert_eq!(view.exit, Some(Exit::Code(101)));
         let theme = Theme::default();
-        let lines = tool_lines(&msg, &theme);
+        let lines = tool_lines(&msg, &theme, None);
         let head = &lines[0];
         assert_eq!(head.spans[0].style.fg, Some(theme.error), "the mark is red");
         let rendered = text(&lines);
@@ -278,7 +336,7 @@ mod tests {
         let view = shape(&msg);
         assert!(!view.failed);
         let theme = Theme::default();
-        let lines = tool_lines(&msg, &theme);
+        let lines = tool_lines(&msg, &theme, None);
         assert_eq!(lines[0].spans[0].style.fg, Some(theme.success));
         let rendered = text(&lines);
         assert!(
@@ -290,14 +348,45 @@ mod tests {
     }
 
     #[test]
-    fn other_tools_keep_showing_the_head() {
-        let msg = tool("read_file", "a\nb\nc\nd\ne", false);
-        let rendered = text(&tool_lines(&msg, &Theme::default()));
-        assert!(
-            rendered.contains('a') && rendered.contains("2 more lines"),
-            "{rendered}"
+    fn a_successful_non_shell_tool_folds_to_a_line_count() {
+        let mut msg = tool("read_file", "a\nb\nc\nd\ne", false);
+        msg.call_summary = Some("src/main.rs".to_string());
+        let lines = tool_lines(&msg, &Theme::default(), Some("13:05:12"));
+        assert_eq!(lines.len(), 1, "only the header");
+        let rendered = text(&lines);
+        assert!(rendered.contains("read_file src/main.rs"), "{rendered}");
+        assert!(rendered.contains("5 lines  13:05:12"), "{rendered}");
+    }
+
+    /// Результат, адресованный человеку (план), показывается и после успеха.
+    #[test]
+    fn a_whole_result_keeps_its_body() {
+        let mut msg = tool("todo", "1. read\n2. edit\n3. test\n4. ship", false);
+        msg.whole_result = true;
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
+        assert!(rendered.contains("4. ship"), "{rendered}");
+    }
+
+    #[test]
+    fn a_shell_header_shows_the_command() {
+        let mut msg = tool("bash", "ok", false);
+        msg.call_summary = Some("cargo test".to_string());
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
+        assert!(rendered.starts_with(" \u{2713} $ cargo test"), "{rendered}");
+    }
+
+    #[test]
+    fn mcp_names_read_as_server_and_action() {
+        assert_eq!(
+            tool_title("mcp__playwright__browser_network_request"),
+            "playwright \u{00B7} browser network request"
         );
-        assert!(!rendered.contains("earlier"), "{rendered}");
+        let sep = crate::agent::sub_agent::LABEL_SEPARATOR;
+        assert_eq!(
+            tool_title(&format!("explorer{sep}mcp__gh__get_issue")),
+            format!("explorer{sep}gh \u{00B7} get issue")
+        );
+        assert_eq!(tool_title("read_file"), "read_file");
     }
 
     #[test]

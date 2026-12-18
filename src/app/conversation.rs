@@ -223,6 +223,27 @@ impl Conversation {
         }
     }
 
+    /// Рассуждение потока — в открытое сообщение ассистента, как и текст.
+    pub fn append_thought(&mut self, text: &str) {
+        if let Some(last) = self.messages.last_mut()
+            && last.role == crate::provider::Role::Assistant
+        {
+            last.thought.get_or_insert_default().push_str(text);
+        }
+    }
+
+    /// Свернуть рассуждение последнего ответа в строку: целиком оно нужно только в потоке.
+    fn fold_last_thought(&mut self) {
+        if let Some(message) = self
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == crate::provider::Role::Assistant)
+        {
+            message.thought = message.thought.take().and_then(|text| fold_thought(&text));
+        }
+    }
+
     /// Закрыть сообщение ассистента: прикрепить его вызовы и сбросить
     /// только пустышку.
     ///
@@ -249,6 +270,8 @@ impl Conversation {
         }
         if message.content.is_empty() && message.tool_calls.is_empty() {
             self.messages.remove(index);
+        } else {
+            self.fold_last_thought();
         }
     }
 
@@ -334,6 +357,8 @@ impl Conversation {
         self.generation.last_status = Some(status.to_string());
         self.agent_task = None;
         self.discard_empty_assistant();
+        // Ход оборвали посреди потока: сообщение так и не закрылось.
+        self.fold_last_thought();
         // Ход мог оборваться между объявлением вызовов и их исполнением.
         self.settle_unanswered_tool_calls();
     }
@@ -499,9 +524,61 @@ impl Conversations {
     }
 }
 
+/// Длина свёрнутого рассуждения в символах.
+const THOUGHT_CHARS: usize = 160;
+
+/// Рассуждение одной строкой: последнее предложение, в нём обычно намерение
+/// («проверю, что шлёт клиент»). Короткий обрывок берёт с собой предыдущее.
+fn fold_thought(text: &str) -> Option<String> {
+    let paragraph = text.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
+    let paragraph = paragraph.trim_start_matches(['-', '*', '#', '>', ' ']);
+    let mut sentences: Vec<&str> = Vec::new();
+    let mut start = 0;
+    let mut chars = paragraph.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let ends = matches!(c, '.' | '!' | '?' | '…')
+            && chars.peek().is_none_or(|(_, next)| next.is_whitespace());
+        if ends {
+            let end = at + c.len_utf8();
+            sentences.push(&paragraph[start..end]);
+            start = end;
+        }
+    }
+    sentences.push(&paragraph[start..]);
+    sentences.retain(|s| !s.trim().is_empty());
+    let last = sentences.len().checked_sub(1)?;
+    let from = if last > 0 && sentences[last].chars().count() < 20 {
+        last - 1
+    } else {
+        last
+    };
+    let line = sentences[from..].concat();
+    let label = crate::util::one_line_label(line.trim(), THOUGHT_CHARS);
+    (!label.is_empty()).then_some(label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thought_folds_to_its_last_sentence() {
+        assert_eq!(
+            fold_thought("The file exists.\n\nI need the headers. Let me compare the requests.\n")
+                .as_deref(),
+            Some("Let me compare the requests.")
+        );
+        assert_eq!(
+            fold_thought("Сначала посмотрю клиент. Ок.").as_deref(),
+            Some("Сначала посмотрю клиент. Ок."),
+            "короткий обрывок идёт с предыдущим"
+        );
+        assert_eq!(
+            fold_thought("- check v1.2 config").as_deref(),
+            Some("check v1.2 config")
+        );
+        assert_eq!(fold_thought("  \n "), None);
+    }
 
     #[test]
     fn ids_are_unique_and_monotonic() {

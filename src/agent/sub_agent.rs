@@ -12,6 +12,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+/// Между подписью суб-агента и именем его инструмента в панели работы.
+pub(crate) const LABEL_SEPARATOR: &str = " › ";
+
 /// Сколько шагов у суб-агента и фонового хода. Модель узнаёт об этом из
 /// [`unattended_note`].
 pub const SUB_AGENT_MAX_STEPS: usize = 16;
@@ -201,7 +204,7 @@ async fn relay(
             AppEvent::Agent { event, .. } => match event {
                 AgentEvent::ToolStarted { name, summary } => {
                     ctx.emit(AgentEvent::ToolStarted {
-                        name: format!("{label} › {name}"),
+                        name: format!("{label}{LABEL_SEPARATOR}{name}"),
                         summary,
                     });
                     run.started.push(name);

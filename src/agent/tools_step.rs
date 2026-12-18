@@ -65,16 +65,18 @@ pub(super) async fn run_tool_calls(
         // запись хода. Раньше их было две, обе с полным телом вызова.
         let arguments = call.arguments.clone();
         trace.tool_call(index + 1, total, &name, &arguments);
+        let summary = Some(tool_call_summary(&arguments)).filter(|text| !text.is_empty());
 
         if index >= ctx.max_tools_per_step {
             let skipped = tool_skip_message(ctx.max_tools_per_step, total);
-            let message = ChatMessage::tool_with_display(
+            let mut message = ChatMessage::tool_with_display(
                 &tool_id,
                 &name,
                 &skipped,
                 &summarize_tool_result(&skipped),
                 true,
             );
+            message.call_summary = summary;
             messages.push(message.clone());
             ctx.emit(AgentEvent::Message(message));
             trace.tool_skipped(&name);
@@ -124,8 +126,10 @@ pub(super) async fn run_tool_calls(
 
         // В ленту идёт не 200 байт: у команды важен хвост с итогом и кодом выхода.
         let display = result_display(&name, &text, whole);
-        let message =
+        let mut message =
             ChatMessage::tool_with_display(&tool_id, &name, &for_model, &display, is_error);
+        message.call_summary = summary;
+        message.whole_result = whole;
         messages.push(message.clone());
         collected.push(ToolCallInfo {
             name,

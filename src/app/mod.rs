@@ -93,6 +93,7 @@ fn status_for(event: &AgentEvent) -> Option<String> {
         ),
         AgentEvent::BeginAssistantMessage
         | AgentEvent::Chunk(_)
+        | AgentEvent::Reasoning(_)
         | AgentEvent::Message(_)
         | AgentEvent::EndAssistantMessage { .. }
         | AgentEvent::ContextUsage(_)

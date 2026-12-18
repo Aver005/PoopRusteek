@@ -191,6 +191,68 @@ fn truncate_visible(mut visible: String) -> String {
     visible
 }
 
+/// Пары тегов рассуждения: провайдеры пишут `<thinking>`, локальные модели — `<think>`.
+const THINK_TAGS: [(&str, &str); 2] = [("<thinking>", "</thinking>"), ("<think>", "</think>")];
+
+/// Приращение рассуждений потока: текст внутри `<thinking>…</thinking>`, по
+/// мере прихода. Вход тот же, что у [`StreamTextTracker`], — весь ответ шага.
+#[derive(Default)]
+pub struct ReasoningTracker {
+    /// Сколько байт входа уже разобрано.
+    pos: usize,
+    /// Закрывающий тег открытого блока.
+    closer: Option<&'static str>,
+}
+
+impl ReasoningTracker {
+    pub fn delta(&mut self, full: &str) -> String {
+        let mut out = String::new();
+        while let Some(rest) = full.get(self.pos..) {
+            let found = match self.closer {
+                Some(closer) => rest.find(closer).map(|at| (at, closer.len(), None)),
+                None => THINK_TAGS
+                    .iter()
+                    .filter_map(|(open, close)| {
+                        rest.find(open).map(|at| (at, open.len(), Some(*close)))
+                    })
+                    .min_by_key(|(at, ..)| *at),
+            };
+            let Some((at, tag_len, next)) = found else {
+                // Хвост может оказаться началом тега: он ждёт следующего куска.
+                let take = rest.len() - partial_tag_len(rest);
+                if self.closer.is_some() {
+                    out.push_str(&rest[..take]);
+                }
+                self.pos += take;
+                break;
+            };
+            if self.closer.is_some() {
+                out.push_str(&rest[..at]);
+            }
+            self.pos += at + tag_len;
+            self.closer = next;
+        }
+        out
+    }
+}
+
+/// Длина хвоста `text`, с которого может начаться тег `<`. Хвост короче тега и только ASCII.
+fn partial_tag_len(text: &str) -> usize {
+    const LONGEST: usize = "</thinking>".len();
+    let bytes = text.as_bytes();
+    let from = bytes.len().saturating_sub(LONGEST - 1);
+    bytes[from..]
+        .iter()
+        .rposition(|&b| b == b'<')
+        .map(|at| bytes.len() - from - at)
+        .filter(|&tail| {
+            text[text.len() - tail..]
+                .bytes()
+                .all(|b| b.is_ascii_alphabetic() || b == b'<' || b == b'/')
+        })
+        .unwrap_or(0)
+}
+
 /// One-shot reference implementation of the visible-text pipeline.
 /// Production streaming goes through [`StreamTextTracker`] (byte-identical
 /// output, incremental cost); this stays as the ground truth the
@@ -203,6 +265,32 @@ pub fn stream_visible_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Рассуждение по кускам — то же, что целиком, и тег, разрезанный куском, не протекает.
+    #[test]
+    fn reasoning_streams_the_inside_of_think_blocks_only() {
+        let whole = "<thinking>plan the edit</thinking>Answer <think>second</think> done";
+        for step in 1..=whole.len() {
+            let mut tracker = ReasoningTracker::default();
+            let mut got = String::new();
+            let mut end = 0;
+            while end < whole.len() {
+                end = (end + step).min(whole.len());
+                while !whole.is_char_boundary(end) {
+                    end += 1;
+                }
+                got.push_str(&tracker.delta(&whole[..end]));
+            }
+            assert_eq!(got, "plan the editsecond", "step {step}");
+        }
+        let mut tracker = ReasoningTracker::default();
+        assert_eq!(tracker.delta("no reasoning, a < b"), "");
+        assert_eq!(
+            tracker.delta("<thinking>Мысль"),
+            "",
+            "the old prefix is not replayed"
+        );
+    }
 
     #[test]
     fn test_stream_visible_text_hides_incomplete_tool_use() {

@@ -215,6 +215,16 @@ pub struct ChatMessage {
     pub think_elapsed_secs: f64,
     #[serde(skip)]
     pub references_count: u32,
+    /// Суть вызова для заголовка блока инструмента: команда, путь, запрос.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_summary: Option<String>,
+    /// Рассуждение шага для ленты: во время потока целиком, после — одной строкой.
+    /// Модели не отправляется, в отличие от [`Self::reasoning`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
+    /// Результат инструмента адресован человеку и показывается в ленте целиком.
+    #[serde(skip)]
+    pub whole_result: bool,
 }
 
 fn now_rfc3339() -> String {
@@ -246,6 +256,9 @@ impl ChatMessage {
             status: None,
             think_elapsed_secs: 0.0,
             references_count: 0,
+            call_summary: None,
+            thought: None,
+            whole_result: false,
         }
     }
 

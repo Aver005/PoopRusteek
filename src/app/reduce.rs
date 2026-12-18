@@ -71,6 +71,7 @@ pub fn turn_end(event: &AgentEvent) -> Option<TurnEnd> {
         AgentEvent::Started
         | AgentEvent::BeginAssistantMessage
         | AgentEvent::Chunk(_)
+        | AgentEvent::Reasoning(_)
         | AgentEvent::Message(_)
         | AgentEvent::EndAssistantMessage { .. }
         | AgentEvent::ToolStarted { .. }
@@ -113,6 +114,10 @@ pub fn apply(conversation: &mut Conversation, event: &AgentEvent) -> Option<Turn
         }
         AgentEvent::Chunk(text) => {
             conversation.append_chunk(text);
+            None
+        }
+        AgentEvent::Reasoning(text) => {
+            conversation.append_thought(text);
             None
         }
         AgentEvent::Message(message) => {
@@ -216,6 +221,39 @@ mod tests {
             },
         );
         assert!(conv.messages.is_empty());
+    }
+
+    /// Рассуждение копится в потоке и сворачивается в строку, когда шаг закрыт.
+    #[test]
+    fn a_streamed_thought_folds_when_the_step_closes() {
+        let mut conv = conversation();
+        apply(&mut conv, &AgentEvent::BeginAssistantMessage);
+        apply(
+            &mut conv,
+            &AgentEvent::Reasoning("The file exists.\n".to_string()),
+        );
+        apply(
+            &mut conv,
+            &AgentEvent::Reasoning("Let me read it.".to_string()),
+        );
+        assert_eq!(
+            conv.messages[0].thought.as_deref(),
+            Some("The file exists.\nLet me read it.")
+        );
+        let call = crate::provider::ToolCall {
+            id: "c1".to_string(),
+            name: "read_file".to_string(),
+            arguments: serde_json::json!({}),
+            provider_state: None,
+        };
+        apply(
+            &mut conv,
+            &AgentEvent::EndAssistantMessage {
+                tool_calls: vec![call],
+                text: String::new(),
+            },
+        );
+        assert_eq!(conv.messages[0].thought.as_deref(), Some("Let me read it."));
     }
 
     /// Поток обрезан на первом `<`; итог шага возвращает прозу после вызова.

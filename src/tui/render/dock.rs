@@ -248,12 +248,12 @@ pub(crate) fn height(state: &AppState) -> u16 {
 }
 
 /// `m:ss`.
-pub(super) fn clock(secs: u64) -> String {
+pub(crate) fn clock(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 /// «1.8k» для больших чисел.
-pub(super) fn compact_count(value: u32) -> String {
+pub(crate) fn compact_count(value: u32) -> String {
     if value >= 1000 {
         format!("{}.{}k", value / 1000, (value % 1000) / 100)
     } else {
@@ -263,7 +263,10 @@ pub(super) fn compact_count(value: u32) -> String {
 
 pub(super) fn tool_text(tool: &Option<(String, String)>) -> (String, String) {
     match tool {
-        Some((name, summary)) => (name.clone(), summary.clone()),
+        Some((name, summary)) => (
+            crate::tui::widgets::tool_block::tool_title(name),
+            summary.clone(),
+        ),
         None => ("thinking".to_string(), String::new()),
     }
 }

@@ -100,6 +100,13 @@ fn scenes() -> Vec<Scene> {
             first_run: false,
         },
         Scene {
+            name: "chat-steps",
+            build: chat_steps,
+            sizes: SIZES_NARROW,
+            themes: DEFAULT_THEME,
+            first_run: false,
+        },
+        Scene {
             name: "chat-working-wide",
             build: chat_working,
             sizes: &[(200, 60)],
@@ -619,6 +626,84 @@ fn chat_working(config: &mut Config) -> AppState {
     state.last_error = Some("mcp linear: authorization required (HTTP 401)".to_string());
     state.input.buffer = "а ещё проверь README".to_string();
     state.input.cursor = state.input.buffer.chars().count();
+    state
+}
+
+/// Шаги без текста: рассуждение одной строкой, вызовы MCP и команды, живой шаг
+/// с хвостом мысли, черта нового дня.
+fn chat_steps(config: &mut Config) -> AppState {
+    let theme = config.ui.theme.clone();
+    let mut state = base(config, &theme);
+    mcp_servers(&mut state);
+    let mut yesterday = at(ChatMessage::user("Начни с логина."), "09:00:00", 6, "");
+    yesterday.created_at = "2026-11-05T09:00:00+00:00".to_string();
+    let step = |thought: &str, time: &str| {
+        let mut message = at(ChatMessage::assistant(""), time, 0, MODEL);
+        message.thought = Some(thought.to_string());
+        message
+    };
+    let call = |mut message: ChatMessage, summary: &str| {
+        message.call_summary = Some(summary.to_string());
+        message
+    };
+    let mut live = at(ChatMessage::assistant(""), "14:06:30", 0, MODEL);
+    live.thought = Some(
+        "The browser sends x-ds-pow-response with every request.\nNow compare the headers of the browser request with ours, starting with"
+            .to_string(),
+    );
+    state.focused_mut().messages = vec![
+        yesterday,
+        at(
+            ChatMessage::user("Проверь, почему создание сессии падает у нашего клиента."),
+            "14:05:00",
+            14,
+            "",
+        ),
+        step(
+            "Запрос создания сессии вернул id — сверю с тем, что шлёт наш клиент.",
+            "14:05:04",
+        ),
+        call(
+            tool(
+                "mcp__playwright__browser_network_request",
+                "s1",
+                "{\"code\":0,\"data\":{\"biz_data\":{}}}\n### Page\n- url",
+                "14:05:09",
+                false,
+            ),
+            "POST /api/v0/chat_session/create",
+        ),
+        call(
+            tool(
+                "bash",
+                "s2",
+                "11:const CREATE_SESSION_URL: &str = \"https://chat.deepseek.com/api/v0/chat_session/create\";\n81:    pub(super) async fn create_session(&self) -> AppResult<String> {",
+                "14:05:12",
+                false,
+            ),
+            "grep -n CREATE_SESSION src/provider/deepseek/*.rs",
+        ),
+        step(
+            "Посмотрю, что браузер хранит в localStorage после входа.",
+            "14:05:58",
+        ),
+        call(
+            tool(
+                "mcp__playwright__browser_evaluate",
+                "s3",
+                "{\"value\":{\"userIsMuted\":false}}",
+                "14:06:03",
+                false,
+            ),
+            "localStorage.getItem('userToken')",
+        ),
+        live,
+    ];
+    let generation = &mut state.focused_mut().generation;
+    generation.active = true;
+    generation.start_time = Instant::now().checked_sub(Duration::from_secs(92));
+    generation.animation_tick = 3;
+    generation.record_speed(1420, 20.0, false);
     state
 }
 
