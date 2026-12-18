@@ -1,6 +1,7 @@
 use crate::agent::continuation::{MAX_CONTINUATIONS, continue_cut_off};
 use crate::agent::repeat_guard::{RepeatGuard, stuck_message};
 use crate::agent::retry::{MAX_EMPTY_RESPONSE_RETRIES, MAX_MALFORMED_TOOL_RETRIES, RetryBudget};
+use crate::agent::silence::{Silence, SilenceGuard};
 use crate::agent::stream::{StreamEnd, StreamOutcome, StreamVerdict, collect_stream};
 use crate::agent::tool_parser::{
     ParseCtx, ParsedReply, ReasoningTracker, StreamTextTracker, ToolCatalog, parse_step, parse_text,
@@ -48,6 +49,7 @@ pub async fn run_agent_loop(
     let mut retries = RetryBudget::default();
     let mut compaction = CompactionState::default();
     let mut repeats = RepeatGuard::default();
+    let mut silence = SilenceGuard::default();
     let catalog = ToolCatalog::snapshot(&tools, &mcp).await;
     let mut native_tools = native_tool_definitions(&provider, &tools, &mcp, &gate).await;
     // Суб-агент получает исходный промпт и сам добавляет свои ограничения.
@@ -263,6 +265,7 @@ pub async fn run_agent_loop(
             assistant.reasoning = crate::provider::openai_compat::split_reasoning(&raw).0;
         }
         messages.push(assistant);
+        let spoke = !visible_text.trim().is_empty();
         // Закрываем сообщение всегда: событие и прикрепляет вызовы к копии
         // приложения, и решает, пустышка ли это. Раньше здесь был сброс,
         // который в родном протоколе стирал бы шаг целиком.
@@ -286,6 +289,24 @@ pub async fn run_agent_loop(
                 &collected_tool_calls,
             )));
             return;
+        }
+        match silence.step(spoke) {
+            Silence::Fine => {}
+            Silence::Nudge(steps) => {
+                messages.push(ChatMessage::user(&crate::agent::silence::nudge_message(
+                    steps,
+                )));
+                ctx.emit(AgentEvent::Message(ChatMessage::ui_system(&format!(
+                    "⚠ {steps} tool calls without a word from the model — asking it for a status"
+                ))));
+            }
+            Silence::Stop(steps) => {
+                ctx.emit(AgentEvent::Failed(turn_failure(
+                    &crate::agent::silence::stop_reason(steps),
+                    &collected_tool_calls,
+                )));
+                return;
+            }
         }
         retries.reset();
         if !parse_errors.is_empty() {
@@ -1475,6 +1496,71 @@ mod tests {
             refused,
             "the write already running into plan mode is refused"
         );
+    }
+
+    /// Сто шагов с вызовами без слова: следующий запрос несёт просьбу отчитаться,
+    /// а лента — заметку об этом.
+    #[tokio::test]
+    async fn a_hundred_silent_steps_ask_the_model_for_a_status() {
+        let steps = crate::agent::silence::SILENT_STEPS;
+        let mut replies: Vec<String> = (0..steps)
+            .map(|n| {
+                format!(
+                    "<tool_use><name>todo</name><arguments>{{\"todos\":[{{\"content\":\"step {n}\",\"status\":\"pending\"}}]}}</arguments></tool_use>"
+                )
+            })
+            .collect();
+        replies.push("Status: done.".to_string());
+        let fake = Arc::new(FakeProvider::with_responses(replies));
+        let provider: Arc<dyn LLMProvider> = fake.clone();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            run_agent_loop(
+                TurnSpec {
+                    control: None,
+                    conversation: ConversationId::next(),
+                    provider,
+                    messages: vec![ChatMessage::user("plan it")],
+                    system_prompt: "system".to_string(),
+                    model: "fake".to_string(),
+                    temperature: 0.0,
+                    max_tokens: 128,
+                    max_steps: steps + 5,
+                    max_tools_per_step: 4,
+                    unattended: false,
+                    gate: crate::tools::gate::ToolGate::default(),
+                    tool_output_limit: 0,
+                    context: crate::context::ContextSpec::default(),
+                },
+                Arc::new(ToolRegistry::new()),
+                Arc::new(tokio::sync::Mutex::new(MCPManager::new())),
+                SemanticService::disabled(),
+                event_tx,
+            ),
+        )
+        .await
+        .expect("the turn finished");
+
+        let asks = |n: usize| {
+            fake.request(n)
+                .expect("request")
+                .iter()
+                .any(|m| m.content.contains("without writing a word"))
+        };
+        assert!(!asks(steps - 1), "not before the hundredth step");
+        assert!(asks(steps), "the request after it carries the ask");
+        let mut noted = false;
+        while let Ok(event) = event_rx.try_recv() {
+            if let AppEvent::Agent {
+                event: AgentEvent::Message(message),
+                ..
+            } = event
+            {
+                noted |= message.content.contains("without a word from the model");
+            }
+        }
+        assert!(noted);
     }
 
     /// The provider seam is substitutable: with a `FakeProvider` the agent loop
