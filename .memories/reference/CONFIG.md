@@ -160,7 +160,9 @@ evaluator = "cheap"
 `skip_serializing_if`. `active_provider` работает только при выключенном шлюзе.
 
 Остальные секции: `[provider]` (DeepSeek web), `[ui]` (theme, glyphs,
-`panel` = auto|shown|hidden — правая панель чата, `landing` = center|sheet — вид главной),
+`panel` = auto|shown|hidden — правая панель чата, `landing` = center|sheet — вид главной,
+`tool_output_lines` = 4 — строк вывода в блоке инструмента, каждая обрезана по ширине; 0 —
+только заголовок),
 `[agent]` (`bypass_approvals` пишет `/bypass` и кнопка `b` окна подтверждения;
 проектный слой с этим ключом отвергается целиком), `[context]`, `[mcp]`,
 `[skills]`, `[instructions]`, `[semantic]`,

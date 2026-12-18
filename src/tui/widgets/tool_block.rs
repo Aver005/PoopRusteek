@@ -6,12 +6,30 @@ use crate::tui::theme::Theme;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-/// Строк тела у успешного результата.
-const PREVIEW_LINES: usize = 3;
-/// Хвост упавшей команды: сводка теста обычно в конце.
-const FAILED_TAIL_LINES: usize = 8;
-/// Потолок строк ошибки самого инструмента.
-const ERROR_MAX_LINES: usize = 40;
+/// Потолок строк результата, адресованного человеку (план `todo`).
+const WHOLE_MAX_LINES: usize = 40;
+
+/// Слева от строки тела: `   │ `.
+const BODY_GUTTER: usize = 5;
+
+thread_local! {
+    /// `[ui] tool_output_lines` текущего кадра; выставляет `draw_frame`, как и набор знаков.
+    static PREVIEW_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(4) };
+}
+
+pub(crate) fn set_preview_rows(rows: u16) {
+    PREVIEW_ROWS.with(|cell| cell.set(usize::from(rows)));
+}
+
+pub(crate) fn preview_rows() -> usize {
+    PREVIEW_ROWS.with(std::cell::Cell::get)
+}
+
+/// «1 earlier line», «3 earlier lines».
+fn count_lines(count: usize, what: &str) -> String {
+    let noun = if count == 1 { "line" } else { "lines" };
+    format!("   \u{2026} {count} {what} {noun}")
+}
 
 /// Чем кончилась команда, если вывод это сообщает.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,11 +118,13 @@ fn lines_label(count: usize) -> String {
     }
 }
 
-/// `time` — подпись времени, когда лента решила её показать.
+/// `time` — подпись времени, когда лента решила её показать. Каждая строка тела —
+/// один ряд шириной `width`: минифицированный JS иначе разворачивался в десятки рядов.
 pub(super) fn tool_lines(
     msg: &ChatMessage,
     theme: &Theme,
     time: Option<&str>,
+    width: u16,
 ) -> Vec<Line<'static>> {
     let glyph = crate::tui::glyphs::get();
     let name = msg.name.as_deref().unwrap_or("unknown");
@@ -119,8 +139,9 @@ pub(super) fn tool_lines(
     let summary = msg.call_summary.as_deref().unwrap_or("");
     let body = &view.body;
     let empty = body.iter().all(|l| l.trim().is_empty());
+    let preview = preview_rows();
     // Удачный вызов не оболочки сворачивается в строку: его вывод читает модель, а не человек.
-    let folded = !view.failed && !shell && !msg.whole_result;
+    let folded = !msg.whole_result && ((!view.failed && !shell) || preview == 0);
 
     let title = if shell && !summary.is_empty() {
         "$".to_string()
@@ -180,12 +201,12 @@ pub(super) fn tool_lines(
     }
 
     let total = body.len();
-    // Команда падает с `is_error`, поэтому хвост нужен и ей: итог теста стоит в конце.
-    let shown = match (shell, view.failed) {
-        (true, true) => total.min(FAILED_TAIL_LINES),
-        (true, false) => total.min(PREVIEW_LINES),
-        (false, _) => total.min(ERROR_MAX_LINES),
+    let shown = if msg.whole_result {
+        total.min(WHOLE_MAX_LINES)
+    } else {
+        total.min(preview)
     };
+    let room = usize::from(width).saturating_sub(BODY_GUTTER).max(1);
     let text_color = if view.failed {
         theme.error
     } else {
@@ -198,22 +219,17 @@ pub(super) fn tool_lines(
         (0, &body[..shown])
     };
     if skipped_before > 0 {
-        lines.push(dim_line(
-            format!("   \u{2026} {skipped_before} earlier lines"),
-            theme,
-        ));
+        lines.push(dim_line(count_lines(skipped_before, "earlier"), theme));
     }
     for text in window {
+        let clipped = crate::tui::render::util::truncate(&text.replace('\t', "    "), room);
         lines.push(Line::from(vec![
             Span::styled("   \u{2502} ", Style::default().fg(theme.text_dim).bg(bg)),
-            Span::styled((*text).to_string(), Style::default().fg(text_color).bg(bg)),
+            Span::styled(clipped, Style::default().fg(text_color).bg(bg)),
         ]));
     }
     if !shell && total > shown {
-        lines.push(dim_line(
-            format!("   \u{2026} {} more lines", total - shown),
-            theme,
-        ));
+        lines.push(dim_line(count_lines(total - shown, "more"), theme));
     }
     lines
 }
@@ -271,7 +287,7 @@ mod tests {
         let view = shape(&msg);
         assert_eq!(view.exit, Some(Exit::Code(101)));
         assert!(view.failed);
-        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None, 120));
         assert!(rendered.contains("exit 101"), "{rendered}");
         assert!(rendered.contains("40 passed; 1 failed"), "{rendered}");
         assert!(rendered.contains("earlier lines"), "{rendered}");
@@ -288,10 +304,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let msg = real("bash", &output, false);
-        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None, 120));
         assert!(rendered.contains("line 49"), "{rendered}");
         assert!(
-            rendered.contains("47 earlier lines"),
+            rendered.contains("46 earlier lines"),
             "whole output counted: {rendered}"
         );
     }
@@ -303,7 +319,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let msg = ChatMessage::tool_with_display("id", "edit", &output, &output, true);
-        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None, 120));
         assert!(rendered.contains("problem 0"), "{rendered}");
         assert!(!rendered.contains("problem 59"), "{rendered}");
     }
@@ -319,7 +335,7 @@ mod tests {
         assert!(view.failed);
         assert_eq!(view.exit, Some(Exit::Code(101)));
         let theme = Theme::default();
-        let lines = tool_lines(&msg, &theme, None);
+        let lines = tool_lines(&msg, &theme, None, 120);
         let head = &lines[0];
         assert_eq!(head.spans[0].style.fg, Some(theme.error), "the mark is red");
         let rendered = text(&lines);
@@ -336,7 +352,7 @@ mod tests {
         let view = shape(&msg);
         assert!(!view.failed);
         let theme = Theme::default();
-        let lines = tool_lines(&msg, &theme, None);
+        let lines = tool_lines(&msg, &theme, None, 120);
         assert_eq!(lines[0].spans[0].style.fg, Some(theme.success));
         let rendered = text(&lines);
         assert!(
@@ -344,14 +360,14 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("one"), "the head is cut: {rendered}");
-        assert!(rendered.contains("2 earlier lines"), "{rendered}");
+        assert!(rendered.contains("1 earlier line"), "{rendered}");
     }
 
     #[test]
     fn a_successful_non_shell_tool_folds_to_a_line_count() {
         let mut msg = tool("read_file", "a\nb\nc\nd\ne", false);
         msg.call_summary = Some("src/main.rs".to_string());
-        let lines = tool_lines(&msg, &Theme::default(), Some("13:05:12"));
+        let lines = tool_lines(&msg, &Theme::default(), Some("13:05:12"), 120);
         assert_eq!(lines.len(), 1, "only the header");
         let rendered = text(&lines);
         assert!(rendered.contains("read_file src/main.rs"), "{rendered}");
@@ -363,7 +379,7 @@ mod tests {
     fn a_whole_result_keeps_its_body() {
         let mut msg = tool("todo", "1. read\n2. edit\n3. test\n4. ship", false);
         msg.whole_result = true;
-        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None, 120));
         assert!(rendered.contains("4. ship"), "{rendered}");
     }
 
@@ -371,8 +387,37 @@ mod tests {
     fn a_shell_header_shows_the_command() {
         let mut msg = tool("bash", "ok", false);
         msg.call_summary = Some("cargo test".to_string());
-        let rendered = text(&tool_lines(&msg, &Theme::default(), None));
+        let rendered = text(&tool_lines(&msg, &Theme::default(), None, 120));
         assert!(rendered.starts_with(" \u{2713} $ cargo test"), "{rendered}");
+    }
+
+    /// Строка минифицированного JS — один ряд с многоточием, а не десятки рядов переноса.
+    #[test]
+    fn a_long_line_is_clipped_to_one_row_and_the_body_to_the_setting() {
+        let minified = "x".repeat(3_000);
+        let output =
+            format!("{minified}\n{minified}\n{minified}\n{minified}\n{minified}\n[exit code 1]");
+        let msg = tool("bash", &output, true);
+        let lines = tool_lines(&msg, &Theme::default(), None, 80);
+        let body: Vec<String> = lines[1..]
+            .iter()
+            .map(|l| text(std::slice::from_ref(l)))
+            .collect();
+        assert_eq!(
+            body.len(),
+            1 + preview_rows(),
+            "one 'earlier' line and the preview: {body:?}"
+        );
+        assert!(
+            body.iter()
+                .all(|row| unicode_width::UnicodeWidthStr::width(row.as_str()) <= 80)
+        );
+        assert!(body[1].ends_with('\u{2026}'));
+
+        set_preview_rows(0);
+        let folded = tool_lines(&msg, &Theme::default(), None, 80);
+        set_preview_rows(4);
+        assert_eq!(folded.len(), 1, "0 shows only the header");
     }
 
     #[test]

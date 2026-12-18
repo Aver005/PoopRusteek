@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 /// Measures display cells like [`fit_col`] — a char count under-measures
 /// wide glyphs (CJK, emoji) and misaligns the fixed-width layouts these
 /// strings land in next to dates, badges, and checkboxes.
-pub(super) fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     if UnicodeWidthStr::width(s) <= max {
         return s.to_string();
     }

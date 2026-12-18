@@ -25,11 +25,23 @@ pub fn cap_tool_output(text: &str, limit_chars: usize) -> String {
 
     let head_end = char_to_byte_pos(text, head_chars);
     let tail_start = char_to_byte_pos(text, total - tail_chars);
+    // Предупреждение первым: модель видит его раньше, чем начнёт читать обрывок.
+    let lines = text.lines().count();
     format!(
-        "{}\n[... {dropped} chars cut from the middle; the tool ran, only this text was trimmed ...]\n{}",
+        "[WARNING: this output was too long — {lines} lines, {total} chars. Only the first \
+        {head_chars} and the last {tail_chars} chars are kept; the middle is cut. The tool \
+        itself ran in full. Narrow the next command (grep for what you need, head/tail, a line \
+        range) instead of printing everything.]\n{}\n[... {dropped} chars cut from the middle; \
+        the tool ran, only this text was trimmed ...]\n{}",
         &text[..head_end],
         &text[tail_start..]
     )
+}
+
+/// Где кончается предупреждение обрезанного вывода: тесты читают обрывок после него.
+#[cfg(test)]
+fn after_warning(capped: &str) -> &str {
+    capped.split_once("]\n").map_or(capped, |(_, rest)| rest)
 }
 
 #[cfg(test)]
@@ -53,7 +65,10 @@ mod tests {
     fn both_ends_survive_and_the_marker_reports_the_loss() {
         let text = format!("HEAD{}TAIL", "m".repeat(500));
         let capped = cap_tool_output(&text, 100);
-        assert!(capped.starts_with("HEAD"), "head kept: {capped}");
+        assert!(
+            after_warning(&capped).starts_with("HEAD"),
+            "head kept: {capped}"
+        );
         assert!(capped.ends_with("TAIL"), "tail kept: {capped}");
         assert!(capped.contains("408 chars cut"), "marker: {capped}");
     }
@@ -64,7 +79,7 @@ mod tests {
         let text = "я".repeat(600);
         let capped = cap_tool_output(&text, 100);
         assert!(capped.contains("500 chars cut"));
-        assert!(capped.starts_with(&"я".repeat(20)));
+        assert!(after_warning(&capped).starts_with(&"я".repeat(20)));
         assert!(capped.ends_with(&"я".repeat(80)));
     }
 
@@ -72,7 +87,23 @@ mod tests {
     fn emoji_survive_the_cut() {
         let text = format!("🙂🙂{}🙃🙃", "-".repeat(300));
         let capped = cap_tool_output(&text, 20);
-        assert!(capped.starts_with("🙂🙂"));
+        assert!(after_warning(&capped).starts_with("🙂🙂"));
         assert!(capped.ends_with("🙃🙃"));
+    }
+
+    /// Модель, запросившая тысячи строк, первым видит, сколько их было и что делать иначе.
+    #[test]
+    fn a_cut_output_opens_with_a_warning_that_counts_lines() {
+        let text = (0..1500)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let capped = cap_tool_output(&text, 1_000);
+        assert!(
+            capped.starts_with("[WARNING: this output was too long — 1500 lines"),
+            "{capped}"
+        );
+        assert!(capped.contains("Narrow the next command"));
+        assert!(capped.ends_with("line 1499"));
     }
 }

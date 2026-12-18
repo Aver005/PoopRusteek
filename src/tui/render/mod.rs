@@ -28,7 +28,7 @@ mod search;
 mod segments;
 mod session_row;
 mod themes;
-mod util;
+pub(crate) mod util;
 mod welcome;
 
 pub(crate) use approval::{ApprovalShape, viewport as approval_viewport};
@@ -209,6 +209,7 @@ pub(crate) fn draw_frame(
     config: &Config,
 ) -> Option<(u16, u16)> {
     crate::tui::glyphs::select(config.ui.glyphs);
+    crate::tui::widgets::tool_block::set_preview_rows(config.ui.tool_output_lines);
     let theme = frame_theme(state, config);
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(theme.bg)), area);

@@ -2475,7 +2475,13 @@ mod tests {
             "capped, got {} chars",
             tool_message.content.chars().count()
         );
-        assert!(tool_message.content.starts_with("START"), "head kept");
+        assert!(
+            tool_message
+                .content
+                .starts_with("[WARNING: this output was too long"),
+            "the model is warned first"
+        );
+        assert!(tool_message.content.contains("]\nSTART"), "head kept");
         assert!(tool_message.content.ends_with("END"), "tail kept");
 
         // The event stream is the user's and the harness's view: uncapped.

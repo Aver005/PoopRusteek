@@ -385,6 +385,7 @@ fn build_segment_lines(
     msg: &ChatMessage,
     theme: &Theme,
     decor: Decor,
+    width: u16,
 ) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     match msg.role {
@@ -458,6 +459,7 @@ fn build_segment_lines(
             msg,
             theme,
             decor.time_label(msg).as_deref(),
+            width,
         )),
     }
     lines
@@ -611,7 +613,12 @@ fn message_rows(
     };
     // Свёрнутое рассуждение меняется вместе с сообщением: оно тоже в отпечатке.
     let thought = msg.thought.as_deref().unwrap_or("");
-    let fp = fingerprint(content) ^ fingerprint(thought).rotate_left(7) ^ (role_tag(msg) << 60);
+    // Блок инструмента зависит и от `[ui] tool_output_lines`.
+    let preview = super::tool_block::preview_rows() as u64;
+    let fp = fingerprint(content)
+        ^ fingerprint(thought).rotate_left(7)
+        ^ (role_tag(msg) << 60)
+        ^ preview.rotate_left(40);
 
     divider
         + ROWS_CACHE.with(|cache| {
@@ -624,7 +631,8 @@ fn message_rows(
             if cache.len() > MAX_CACHE_ENTRIES {
                 cache.clear();
             }
-            let segment = build_segment_lines(conversation_id, index, msg, theme, decor);
+            let segment =
+                build_segment_lines(conversation_id, index, msg, theme, decor, wrap_width);
             // Шаг без текста и без рассуждения в ленте не занимает места.
             let rows = if segment.is_empty() {
                 0
@@ -736,7 +744,7 @@ pub fn render_chat(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
             let segment = if is_live_step(state, index, msg) {
                 live_lines(msg, state, wrap_width, theme)
             } else {
-                build_segment_lines(conversation_id, index, msg, theme, decor)
+                build_segment_lines(conversation_id, index, msg, theme, decor, wrap_width)
             };
             if segment.is_empty() {
                 continue;

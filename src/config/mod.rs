@@ -524,6 +524,9 @@ pub struct UiConfig {
     /// Вид главной: `center` (поле по центру) | `sheet` (лист без рамок).
     #[serde(default)]
     pub landing: LandingStyle,
+    /// Сколько строк вывода показывает блок инструмента в ленте; `0` — только заголовок.
+    #[serde(default = "default_ui_tool_output_lines")]
+    pub tool_output_lines: u16,
 }
 
 /// Когда видна правая панель чата. Ctrl+B и `/panel` записывают сюда выбор человека.
@@ -569,6 +572,10 @@ fn default_ui_theme() -> String {
     "default".to_string()
 }
 
+fn default_ui_tool_output_lines() -> u16 {
+    4
+}
+
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
@@ -577,6 +584,7 @@ impl Default for UiConfig {
             glyphs: GlyphMode::default(),
             panel: PanelMode::default(),
             landing: LandingStyle::default(),
+            tool_output_lines: default_ui_tool_output_lines(),
         }
     }
 }
