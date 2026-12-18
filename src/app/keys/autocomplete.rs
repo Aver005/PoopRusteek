@@ -46,7 +46,7 @@ impl App {
                 self.step_autocomplete(-1);
                 true
             }
-            KeyCode::Enter if !self.state.focused_mut().generation.active => {
+            KeyCode::Enter => {
                 self.accept_autocomplete();
                 true
             }
@@ -58,8 +58,7 @@ impl App {
         let buf = self.state.input.buffer.clone();
 
         // `@путь`: папку читает фоновая задача, результат придёт событием.
-        if !self.state.focused_mut().generation.active
-            && self.state.modal.is_none()
+        if self.state.modal.is_none()
             && let Some(scan) = wanted_scan(&buf, &self.state.workspace())
         {
             self.state.autocomplete.file_mode = true;
@@ -75,7 +74,6 @@ impl App {
             .map(|rest| rest.split_whitespace().next().unwrap_or(""))
             .unwrap_or("");
         let active = buf.starts_with('/')
-            && !self.state.focused_mut().generation.active
             && self.state.modal.is_none()
             && !buf[1..].contains(char::is_whitespace);
         // Ответ запоздавшего скана файлов теперь никому не нужен; идущий скан

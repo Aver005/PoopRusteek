@@ -20,6 +20,11 @@ impl Command for BtwCommand {
         "/btw <question>"
     }
 
+    /// Ответ приходит заметкой, а заметка во время хода ждёт его конца (`deliver_note`).
+    fn runs_during_turn(&self) -> bool {
+        true
+    }
+
     fn execute(&self, args: &str, state: &mut AppState, _config: &Config) -> CommandResult {
         let question = args.trim();
         if question.is_empty() {

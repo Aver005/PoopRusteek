@@ -15,7 +15,7 @@ use std::sync::Arc;
 impl App {
     /// Apply a command's result to the app. Returns `true` when the command
     /// asks the whole app to quit.
-    pub(super) async fn apply_command_result(&mut self, result: CommandResult) -> AppResult<bool> {
+    pub(crate) async fn apply_command_result(&mut self, result: CommandResult) -> AppResult<bool> {
         match result {
             CommandResult::Handled => {}
             CommandResult::Detached(job) => {

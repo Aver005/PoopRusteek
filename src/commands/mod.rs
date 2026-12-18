@@ -15,6 +15,10 @@ pub trait Command: Send + Sync {
         ""
     }
     fn execute(&self, args: &str, state: &mut AppState, config: &Config) -> CommandResult;
+    /// Выполняется сразу и во время хода, не трогая его историю. Остальные ждут в очереди.
+    fn runs_during_turn(&self) -> bool {
+        false
+    }
 }
 
 pub enum JobCommandAction {
@@ -448,6 +452,13 @@ impl CommandRegistry {
             Some(cmd) => cmd.execute(args, state, config),
             None => CommandResult::Error(format!("Unknown command: /{name}")),
         }
+    }
+
+    /// Можно ли выполнить набранную команду, не дожидаясь конца хода.
+    pub fn runs_during_turn(&self, input: &str) -> bool {
+        parse_input(input.trim())
+            .and_then(|(name, _)| self.commands.get(name))
+            .is_some_and(|cmd| cmd.runs_during_turn())
     }
 
     pub fn suggest(&self, query: &str) -> Vec<CommandSuggestion> {

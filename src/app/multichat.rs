@@ -156,10 +156,16 @@ impl App {
             ToolGate::default().with_limits(self.state.profile.permissions().limits()),
         )
         .await?;
-        self.state
-            .focused_mut()
-            .messages
-            .push(ChatMessage::system(&format!("◈ btw started — {question}")));
+        let started = format!("◈ btw started — {question}");
+        // Посреди хода заметка разорвала бы открытое сообщение: хватит строки состояния.
+        if self.state.focused().is_busy() {
+            self.state.status_message = started;
+        } else {
+            self.state
+                .focused_mut()
+                .messages
+                .push(ChatMessage::system(&started));
+        }
         Ok(())
     }
 

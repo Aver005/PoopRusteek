@@ -256,13 +256,17 @@ impl App {
             return Ok(SubmitOutcome::Continue);
         }
 
-        // Команды и ввод цели во время хода не ставим в очередь: у них свой
-        // порядок, и они меняют то, что ход читает. Текст остаётся в поле.
+        // Ввод цели во время хода не ставим в очередь: он меняет то, что ход
+        // читает. Команды встают в очередь и выполняются после хода по порядку.
         let turn_running =
             self.state.focused().generation.active || self.state.focused().preparing.is_some();
-        if turn_running && (input.starts_with('/') || self.state.goal.mode) {
+        let command = input.starts_with('/');
+        // `/btw` и подобные выполняются сразу; остальные команды ждут в очереди.
+        let queue_it = turn_running && !(command && self.commands.runs_during_turn(&input));
+        let quit = input.split_whitespace().next() == Some("/quit");
+        if turn_running && (self.state.goal.mode || quit) {
             self.state.status_message =
-                "Commands wait for the turn to end — Esc cancels it".to_string();
+                "This waits for the turn to end — Esc cancels it".to_string();
             return Ok(SubmitOutcome::Continue);
         }
 
@@ -284,17 +288,27 @@ impl App {
                 ));
         }
 
-        if turn_running {
-            // Файлы `/attach` уходят с этим сообщением, а не с тем, что
-            // окажется в полосе вложений к концу хода.
-            let named = std::mem::take(&mut self.state.attached_files);
-            self.state.focused_mut().queued.push_back(QueuedMessage {
-                text: input,
-                chips,
-                named,
-            });
+        if queue_it {
+            let queued = if command {
+                // Команде файлы чипов нужны путями, а полоса `/attach` остаётся ходу.
+                QueuedMessage {
+                    text: with_paths,
+                    chips: Vec::new(),
+                    named: Vec::new(),
+                }
+            } else {
+                // Файлы `/attach` уходят с этим сообщением, а не с тем, что
+                // окажется в полосе вложений к концу хода.
+                QueuedMessage {
+                    text: input,
+                    chips,
+                    named: std::mem::take(&mut self.state.attached_files),
+                }
+            };
+            self.state.focused_mut().queued.push_back(queued);
+            let what = if command { "runs" } else { "sent" };
             self.state.status_message = format!(
-                "Queued ({}) — sent when the turn ends",
+                "Queued ({}) — {what} when the turn ends",
                 self.state.focused().queued.len()
             );
             return Ok(SubmitOutcome::Continue);

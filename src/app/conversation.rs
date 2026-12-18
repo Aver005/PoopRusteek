@@ -67,6 +67,13 @@ pub struct QueuedMessage {
     pub named: Vec<crate::provider::AttachedFile>,
 }
 
+impl QueuedMessage {
+    /// `/команда`, набранная во время хода: выполнится, когда ход кончится.
+    pub fn is_command(&self) -> bool {
+        self.text.starts_with('/')
+    }
+}
+
 /// A parked (non-focused) conversation: it owns its own messages, forked
 /// provider/session, generation status, and agent task, so it keeps streaming
 /// independently while the user looks at something else.
