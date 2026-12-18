@@ -613,6 +613,10 @@ pub struct AgentConfig {
     /// reading a long prompt sends nothing for minutes; the default suits APIs.
     #[serde(default = "default_agent_stream_idle_timeout_secs")]
     pub stream_idle_timeout_secs: u64,
+    /// `/bypass on`: инструменты не спрашивают подтверждения и после перезапуска.
+    /// Проектный слой этот ключ задать не может (`check_project_layer`).
+    #[serde(default)]
+    pub bypass_approvals: bool,
 }
 
 fn default_agent_max_steps_per_turn() -> usize {
@@ -648,6 +652,7 @@ impl Default for AgentConfig {
             rate_limit_per_minute: default_agent_rate_limit_per_minute(),
             max_retries: default_agent_max_retries(),
             stream_idle_timeout_secs: default_agent_stream_idle_timeout_secs(),
+            bypass_approvals: false,
         }
     }
 }

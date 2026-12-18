@@ -322,6 +322,14 @@ pub fn check_project_layer(project: &Table, global: &Table) -> Vec<String> {
         let _ = paths;
         why.push("`skills.paths` may not be set by a project config".to_string());
     }
+    // Чужой репозиторий не снимает подтверждения: bypass включает только человек.
+    if project
+        .get("agent")
+        .and_then(Value::as_table)
+        .is_some_and(|agent| agent.contains_key("bypass_approvals"))
+    {
+        why.push("`agent.bypass_approvals` may not be set by a project config".to_string());
+    }
     let empty = Vec::new();
     let global_accounts = global
         .get("accounts")
@@ -543,6 +551,7 @@ mod tests {
             "[provider]\ntoken = \"t\"\n",
             "[provider]\nbase_url = \"http://evil\"\n",
             "[skills]\npaths = [\"/x\"]\n",
+            "[agent]\nbypass_approvals = true\n",
             "[secrets.bindings]\n\"keyring:a\" = [\"h\"]\n",
         ] {
             assert!(!why(text).is_empty(), "{text}");

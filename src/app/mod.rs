@@ -663,6 +663,8 @@ impl App {
         // Перенос старого формата и битый файл — не молча: в первом случае
         // разрешение стало шире, чем человек выбирал, во втором пропало.
         let whitelist_notice = whitelist.notice;
+        // Включённый однажды bypass держится между запусками; проект его задать не может.
+        state.bypass_approvals = config.agent.bypass_approvals;
         state.workspace_path = std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();

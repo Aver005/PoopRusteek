@@ -108,6 +108,8 @@ pub enum CommandResult {
     LoadSession(String),
     /// `/panel` — показать, скрыть, автомат; `None` — переключить.
     SetPanel(Option<crate::config::PanelMode>),
+    /// `/bypass` — снять подтверждения и записать это в общий конфиг.
+    SetBypass(bool),
     /// `/landing` — вид главной; `None` — переключить.
     SetLanding(Option<crate::config::LandingStyle>),
     /// `/resume`, `/sessions` — экран выбора сессии.

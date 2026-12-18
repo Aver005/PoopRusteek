@@ -161,7 +161,9 @@ evaluator = "cheap"
 
 Остальные секции: `[provider]` (DeepSeek web), `[ui]` (theme, glyphs,
 `panel` = auto|shown|hidden — правая панель чата, `landing` = center|sheet — вид главной),
-`[agent]`, `[context]`, `[mcp]`, `[skills]`, `[instructions]`, `[semantic]`,
+`[agent]` (`bypass_approvals` пишет `/bypass` и кнопка `b` окна подтверждения;
+проектный слой с этим ключом отвергается целиком), `[context]`, `[mcp]`,
+`[skills]`, `[instructions]`, `[semantic]`,
 `[server]`, `[provider_models]`, `[update]`.
 
 ## ПЕРЕНОС

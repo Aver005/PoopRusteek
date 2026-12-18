@@ -38,6 +38,7 @@ impl App {
                 self.handle_load_session(&id);
             }
             CommandResult::SetPanel(mode) => self.set_panel(mode),
+            CommandResult::SetBypass(on) => self.set_bypass(on),
             CommandResult::SetLanding(style) => self.set_landing(style),
             CommandResult::OpenResume => self.open_resume(),
             CommandResult::GoHome => {

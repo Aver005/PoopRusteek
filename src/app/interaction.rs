@@ -57,6 +57,18 @@ impl App {
         self.present_question(request, state);
     }
 
+    /// Включить или снять bypass и записать его в общий конфиг: он держится и после перезапуска.
+    pub(crate) fn set_bypass(&mut self, on: bool) {
+        use crate::commands::defs::bypass::{BYPASS_OFF, BYPASS_ON};
+        self.state.bypass_approvals = on;
+        self.config.agent.bypass_approvals = on;
+        self.state
+            .push_ui_system(if on { BYPASS_ON } else { BYPASS_OFF });
+        if let Err(message) = crate::config::save_or_message(&self.config) {
+            self.state.push_ui_system(&message);
+        }
+    }
+
     /// Правило белого списка, которое разрешает этот запрос. Bypass снимает все
     /// вопросы, `always_ask` тоже; без него такой вызов решает только человек.
     fn whitelisted(&self, request: &ToolApprovalRequest) -> Option<String> {

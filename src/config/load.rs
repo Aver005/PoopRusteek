@@ -1275,6 +1275,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// `/bypass on` пишется в общий файл и читается следующим запуском; проект его не включит.
+    #[test]
+    fn bypass_survives_a_restart_but_a_project_cannot_turn_it_on() {
+        let root = dir("bypass");
+        let global = root.join("config.toml");
+        std::fs::write(
+            &global,
+            "[ui]
+theme = \"nord\"
+",
+        )
+        .unwrap();
+        let (_, store) = fake_store();
+        let mut config = load_layers(plan(&global, None, &store)).unwrap();
+        assert!(!config.agent.bypass_approvals);
+        config.agent.bypass_approvals = true;
+        save_now(&config).unwrap();
+        let again = load_layers(plan(&global, None, &store)).unwrap();
+        assert!(again.agent.bypass_approvals, "survives a restart");
+
+        std::fs::write(
+            &global,
+            "[ui]
+theme = \"nord\"
+",
+        )
+        .unwrap();
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("config.toml"),
+            "[agent]
+bypass_approvals = true
+",
+        )
+        .unwrap();
+        let from_project = load_layers(plan(&global, Some(project), &store)).unwrap();
+        assert!(
+            !from_project.agent.bypass_approvals,
+            "the project layer is rejected"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn saving_through_a_project_layer_does_not_copy_its_values_into_the_global_file() {
         let root = dir("noleak");

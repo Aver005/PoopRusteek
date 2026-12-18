@@ -103,9 +103,7 @@ impl App {
                             events::Grant::Tool => Some(crate::whitelist::Rule::tool(&tool_name)),
                         };
                         if grant == events::Grant::Bypass {
-                            self.state.bypass_approvals = true;
-                            self.state
-                                .push_ui_system(crate::commands::defs::bypass::BYPASS_ON);
+                            self.set_bypass(true);
                         }
                         // Состояние обновляем только если запись удалась:
                         // иначе разрешение живёт до перезапуска и исчезает.
