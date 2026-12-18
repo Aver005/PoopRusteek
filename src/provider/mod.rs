@@ -1,9 +1,11 @@
 pub mod anthropic_client;
 pub mod anthropic_compat;
+pub mod browser;
 pub(crate) mod compat_client;
 #[cfg(test)]
 mod compat_http_tests;
 pub mod deepseek;
+pub mod duck;
 pub mod failure;
 
 /// Сколько провайдер ждёт следующего байта ответа. Строго короче сторожа
@@ -139,6 +141,8 @@ pub fn build_entry_provider(
                 .map(|provider| std::sync::Arc::new(provider) as std::sync::Arc<dyn LLMProvider>)
         }
         crate::config::ProviderProtocol::Gemini => gemini_client::GeminiProvider::new(entry)
+            .map(|provider| std::sync::Arc::new(provider) as std::sync::Arc<dyn LLMProvider>),
+        crate::config::ProviderProtocol::Duck => duck::DuckProvider::new(entry)
             .map(|provider| std::sync::Arc::new(provider) as std::sync::Arc<dyn LLMProvider>),
     }
 }

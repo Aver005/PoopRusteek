@@ -403,6 +403,13 @@ async fn a_redirect_to_another_host_never_carries_the_key_for_any_protocol() {
                 .complete(request())
                 .await
                 .unwrap_err(),
+            // Duck.ai не follows-редирект-клиент: ключей у него нет, но и
+            // редирект он не проходит — проверяется тем же правилом.
+            crate::config::ProviderProtocol::Duck => super::duck::DuckProvider::new(&entry)
+                .unwrap()
+                .complete(request())
+                .await
+                .unwrap_err(),
         };
         let failure = failure_of(error);
         assert!(

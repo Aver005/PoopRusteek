@@ -26,10 +26,11 @@ pub const FIELDS: [Field; 7] = [
     Field::Reasoning,
 ];
 
-const PROTOCOLS: [ProviderProtocol; 3] = [
+const PROTOCOLS: [ProviderProtocol; 4] = [
     ProviderProtocol::Openai,
     ProviderProtocol::Anthropic,
     ProviderProtocol::Gemini,
+    ProviderProtocol::Duck,
 ];
 
 impl Field {
@@ -169,6 +170,7 @@ impl ProviderForm {
                 ProviderProtocol::Openai => "OpenAI-compatible",
                 ProviderProtocol::Anthropic => "Anthropic Messages",
                 ProviderProtocol::Gemini => "Google Gemini",
+                ProviderProtocol::Duck => "Duck.ai",
             }
             .to_string(),
             Field::Tools => match self.tools {

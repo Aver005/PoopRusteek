@@ -94,6 +94,9 @@ pub enum AccountProvider {
     Anthropic,
     #[serde(rename = "gemini")]
     Gemini,
+    /// Duck.ai: бесплатный веб-чат DuckDuckGo, без аккаунта и ключа.
+    #[serde(rename = "duck")]
+    Duck,
     /// Любой OpenAI-совместимый сервер со своим `base_url`.
     #[serde(rename = "custom")]
     Custom,
@@ -168,6 +171,7 @@ impl AccountProvider {
             Self::Openai | Self::Custom => Some(ProviderProtocol::Openai),
             Self::Anthropic => Some(ProviderProtocol::Anthropic),
             Self::Gemini => Some(ProviderProtocol::Gemini),
+            Self::Duck => Some(ProviderProtocol::Duck),
             _ => None,
         }
     }
@@ -465,6 +469,7 @@ impl Account {
                 ProviderProtocol::Openai => AccountProvider::Openai,
                 ProviderProtocol::Anthropic => AccountProvider::Anthropic,
                 ProviderProtocol::Gemini => AccountProvider::Gemini,
+                ProviderProtocol::Duck => AccountProvider::Duck,
             },
         );
         account.base_url = Some(entry.base_url.clone());

@@ -410,6 +410,10 @@ pub enum ProviderProtocol {
     /// Gemini. Note Google also exposes an OpenAI-compatible layer under
     /// `{base}/openai`, but the native protocol is the first-class one.
     Gemini,
+    /// Duck.ai's own web API (`POST {base}/duckchat/v1/chat`, SSE) — free
+    /// DuckDuckGo chat with no account and no key. The gate is a solved
+    /// JavaScript challenge in `X-Vqd-Hash-1`, not a credential.
+    Duck,
 }
 
 impl ProviderProtocol {
@@ -418,6 +422,7 @@ impl ProviderProtocol {
             ProviderProtocol::Openai => "openai-compat",
             ProviderProtocol::Anthropic => "anthropic-compat",
             ProviderProtocol::Gemini => "gemini",
+            ProviderProtocol::Duck => "duck",
         }
     }
 }

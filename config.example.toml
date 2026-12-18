@@ -29,7 +29,7 @@ enabled = false          # true включает маршруты и аккау�
 [[accounts]]
 id = "openai-work"
 label = "OpenAI (работа)"
-provider = "openai"                  # openai | anthropic | gemini | custom
+provider = "openai"                  # openai | anthropic | gemini | duck | custom
 base_url = "https://api.openai.com/v1"
 secret = "keyring:global/openai-work"
 model = "gpt-5.5"
@@ -60,6 +60,18 @@ provider = "custom"                  # любой OpenAI-совместимый 
 base_url = "http://127.0.0.1:1234/v1"
 secret = "none"
 model = "qwen2.5-coder"
+
+# Duck.ai: бесплатный веб-чат DuckDuckGo. Ключа нет, аккаунта нет — вместо
+# них решённый JS-челлендж в заголовке X-Vqd-Hash-1. Окно браузера открывается
+# само и только когда токен протух или сервер отказал (418).
+[[accounts]]
+id = "duck"
+label = "Duck.ai (бесплатно)"
+provider = "duck"
+base_url = "https://duck.ai"
+secret = "none"
+model = "gpt-6-luna"
+# tools = "native"                   # родной канал вызовов; по умолчанию — промптовый
 
 # ── Подписки через официальный CLI ──────────────────────────────────────
 # Ключей здесь нет: вход ведёт сам CLI в своей папке `home`.

@@ -34,6 +34,7 @@ pub fn base_url_example(protocol: ProviderProtocol) -> &'static str {
         }
         ProviderProtocol::Anthropic => "e.g. https://api.anthropic.com/v1",
         ProviderProtocol::Gemini => "e.g. https://generativelanguage.googleapis.com/v1beta",
+        ProviderProtocol::Duck => "e.g. https://duck.ai (leave as is: no account, no key)",
     }
 }
 
@@ -76,7 +77,7 @@ pub fn validate_base_url(url: &str) -> Result<String, String> {
 /// and Anthropic need a real model id — use the wizard or pass it
 /// explicitly).
 pub fn parse_quick_add(raw: &str, config: &Config) -> Result<ProviderEntry, String> {
-    const FORM: &str = "<name> [openai|anthropic|gemini] <base_url> [model] [api_key]";
+    const FORM: &str = "<name> [openai|anthropic|gemini|duck] <base_url> [model] [api_key]";
     let mut tokens = raw.split_whitespace().peekable();
     let name = tokens.next().ok_or_else(|| format!("expected: {FORM}"))?;
     let protocol = match tokens.peek() {
@@ -91,6 +92,10 @@ pub fn parse_quick_add(raw: &str, config: &Config) -> Result<ProviderEntry, Stri
         Some(&"gemini") => {
             tokens.next();
             ProviderProtocol::Gemini
+        }
+        Some(&"duck") => {
+            tokens.next();
+            ProviderProtocol::Duck
         }
         _ => ProviderProtocol::Openai,
     };

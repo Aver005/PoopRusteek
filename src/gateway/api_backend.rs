@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+const DUCK_BASE_URL: &str = "https://duck.ai";
 
 // ── Общий разбор потока ─────────────────────────────────────────────────
 
@@ -248,6 +249,7 @@ fn default_base_url(provider: AccountProvider) -> Option<&'static str> {
         AccountProvider::Openai => Some(OPENAI_BASE_URL),
         AccountProvider::Anthropic => Some(ANTHROPIC_BASE_URL),
         AccountProvider::Gemini => Some(GEMINI_BASE_URL),
+        AccountProvider::Duck => Some(DUCK_BASE_URL),
         _ => None,
     }
 }

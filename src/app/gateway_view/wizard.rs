@@ -134,13 +134,17 @@ impl Step {
 }
 
 /// Протоколы API-аккаунта.
-pub const PROTOCOLS: [(AccountProvider, &str); 3] = [
+pub const PROTOCOLS: [(AccountProvider, &str); 4] = [
     (
         AccountProvider::Openai,
         "OpenAI Chat Completions (LM Studio, Ollama /v1, vLLM, xAI, OpenRouter)",
     ),
     (AccountProvider::Anthropic, "Anthropic Messages API"),
     (AccountProvider::Gemini, "Google Gemini"),
+    (
+        AccountProvider::Duck,
+        "Duck.ai (free DuckDuckGo chat: GPT, Claude, Mistral, no account)",
+    ),
 ];
 
 pub const LOGIN_OWN: &str = "Own login folder (recommended): this account never shares a login";

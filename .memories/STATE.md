@@ -1,5 +1,20 @@
 # STATE
 > Live project snapshot. Update on every meaningful change.
+> **2026-12-18 — провайдер Duck.ai (`protocol = "duck"`).** Бесплатный веб-чат
+> DuckDuckGo: `POST https://duck.ai/duckchat/v1/chat` (SSE), без аккаунта, ключа
+> и cookie. Ворота — заголовок `X-Vqd-Hash-1` с решённым JS-челленджем: скрипт
+> приходит в заголовке ответа `GET /duckchat/v1/status` (`x-vqd-accept: 1`) и
+> исполняется в настоящем браузере (`duck/jsa.rs`, окно по DevTools, профиль
+> `duck-browser`), токен живёт минуты и переиспользуется. Общий CDP-мост вынесен
+> в `provider/browser.rs` (`Window::open(profile, site)` + `evaluate`), DeepSeek
+> им пользуется как раньше. Роль `system` сервер отвергает (400) — системный
+> промпт уезжает первым сообщением пользователя. Инструменты: промптовый путь
+> по умолчанию, `tools = "native"` заявляет их заголовком
+> `x-duckai-client-tools`. Живьём проверен только HTTP-путь (curl/node с токеном
+> из браузера — 200); окно браузера в приложении не гонялось. Первый прогон упал
+> на `contentDocument === null` (sandbox ставился свойством, а не атрибутом) —
+> исправлено и проверено живьём.
+> `JOURNAL/2026-12-18-duck-provider.md`.
 > **2026-12-18 — лента: рассуждения, время, инструменты, очередь команд.**
 > `AgentEvent::Reasoning` (`ReasoningTracker`) → `ChatMessage::thought`, свёрнутое
 > `fold_thought`; живой шаг — `live_lines`. Время местное, `decorations`:
