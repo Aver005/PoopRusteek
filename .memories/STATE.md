@@ -1,5 +1,11 @@
 # STATE
 > Live project snapshot. Update on every meaningful change.
+> **2026-12-18 — лента: рассуждения, время, инструменты, очередь команд.**
+> `AgentEvent::Reasoning` (`ReasoningTracker`) → `ChatMessage::thought`, свёрнутое
+> `fold_thought`; живой шаг — `live_lines`. Время местное, `decorations`:
+> разрыв > 30 с, черта дня. `call_summary` в заголовке блока, `tool_title` для
+> MCP. Команды во время хода — в очередь (`QueuedMessage::is_command`).
+> 2356 тестов. `JOURNAL/2026-12-18-chat-feed.md`.
 > **2026-12-18 — первый токен по размеру промпта.** `first_token_timeout`:
 > 180 с + 4 с на 1 тыс. токенов, потолок 30 мин; после первого куска — 120 с.
 > `CompatClient` держит сроки шагов сам. Шлюз (300 с) и `/serve` не тронуты.
