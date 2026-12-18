@@ -148,7 +148,7 @@
 - `tools/background.rs` runs detached (`spawn_background`, piped) or interactive (`spawn_interactive`, real PTY via `portable-pty`).
 - Persistent jobs (dev servers) survive turns; idle TTL default 1800s. Non-persistent killed each user turn; all killed on exit.
 - `shell_input` maps named keys to terminal escape sequences (up/down/enter/esc/ctrl+c…).
-- Windows: foreground processes use `CREATE_NO_WINDOW`/DETACHED to avoid corrupting the TUI; force-kill via `taskkill /F /T`.
+- Windows: no child shares the TUI's console — foreground shell and MCP stdio servers get `CREATE_NO_WINDOW`, background jobs `DETACHED_PROCESS`. A child in the shared console writes to it (`> CON`, `WriteConsole`) or changes its mode behind ratatui: the screen scrolls, blank cells stay stale until a resize. Until 2026-12-18 this line claimed it for foreground commands while `run_foreground` did not do it. Force-kill via `taskkill /F /T`.
 
 ## MCP  (→ `reference/MCP.md`)
 

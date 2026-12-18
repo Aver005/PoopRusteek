@@ -399,6 +399,10 @@ async fn run_foreground(shell: &Shell, argv: Vec<String>, command: &str) -> Tool
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
+    // Своя скрытая консоль: процесс в общей консоли пишет и меняет режим мимо TUI,
+    // экран сдвигается, а ratatui об этом не знает.
+    #[cfg(windows)]
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     // Метка «запущено инструментом агента»: trust и secrets за ней отказывают.
     cmd.env(crate::secrets::human::AGENT_CHILD_ENV, "1");
     // Without this, dropping `child` (e.g. this future being cancelled)
@@ -427,7 +431,7 @@ async fn run_foreground(shell: &Shell, argv: Vec<String>, command: &str) -> Tool
             "command": command,
             "argv": argv,
             "pid": pid,
-            "creation_flags_detached_process": false,
+            "own_console": cfg!(windows),
         }),
     );
 

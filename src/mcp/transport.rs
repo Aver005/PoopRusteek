@@ -58,6 +58,9 @@ fn spawn_command(
             // or replacement) leaves the subprocess running as an orphan —
             // tokio only kills on drop if explicitly told to.
             .kill_on_drop(true);
+        // Сервер и его потомки (Chrome у Playwright) — в своей скрытой консоли, не в консоли TUI.
+        #[cfg(windows)]
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         if let Some(c) = cwd {
             cmd.current_dir(c);
         }

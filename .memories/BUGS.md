@@ -1,6 +1,19 @@
 # BUGS
 > Known defects, sorted by impact. Update on discovery/fix.
 
+## OPEN 2026-12-18 — экран TUI дёргался вверх и оставлял тёмные клетки
+
+- `[FIXED, живьём не проверено]` MEDIUM — во время хода с сотнями `curl` через Git
+  Bash и Playwright экран несколько раз прыгал вверх, мигал, справа от текста
+  оставались тёмные прямоугольники; после resize всё пропадало (полная
+  перерисовка). Значит, терминал изменили мимо ratatui. Foreground-команды
+  оболочки и серверы MCP (`npx` → `node` → Chrome) делили консоль с TUI: правило
+  из `LEARNINGS.md` про `CREATE_NO_WINDOW` в `run_foreground` не выполнялось. Теперь
+  оба получают свою скрытую консоль. Какая именно программа писала в консоль, не
+  установлено. Проба: попросить агента выполнить `cmd //c "echo PROBE> CON"` —
+  до правки текст ложился поверх TUI. `→ src/tools/shell.rs::run_foreground`,
+  `src/mcp/transport.rs::spawn_command`
+
 ## OPEN 2026-12-18 — ход на qwen4 шёл по кругу 2 ч 15 мин
 
 Сессия `2026-12-17T15-30-32-003Z-dedf5c32` (pooprusteek над своим репозиторием,
