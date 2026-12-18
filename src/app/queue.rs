@@ -35,21 +35,16 @@ impl AppState {
 
 /// Чей очереди пора идти: беседа не занята, очередь не приостановлена и это
 /// не побочный чат. Берётся первая по порядку — чтобы порядок был стабильным.
-/// Команда действует на чат в фокусе, поэтому в чужом чате она ждёт фокуса.
 pub(crate) fn next_ready_queue(
     conversations: &super::conversation::Conversations,
 ) -> Option<ConversationId> {
-    let focused = conversations.focused_id();
     conversations
         .iter()
         .find(|conv| {
-            !conv.queue_paused
+            !conv.queued.is_empty()
+                && !conv.queue_paused
                 && !conv.is_busy()
                 && !conv.is_background_kind()
-                && conv
-                    .queued
-                    .front()
-                    .is_some_and(|next| conv.id == focused || !next.is_command())
         })
         .map(|conv| conv.id)
 }
@@ -128,6 +123,67 @@ impl App {
             });
         });
         Ok(())
+    }
+
+    /// Вклиниться в идущий ход: сообщение собирается в фоне (как обычное) и ложится
+    /// в ящик хода; модель прочтёт его в начале следующего шага.
+    pub(crate) fn steer_user_text(
+        &mut self,
+        conversation: ConversationId,
+        input: String,
+        chips: Vec<FileChip>,
+        named: Vec<AttachedFile>,
+    ) {
+        let workspace = self.state.workspace();
+        let Some(target) = self.state.conversations.get(conversation) else {
+            return;
+        };
+        let provider = target.provider.clone();
+        let event_tx = self.event_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let expanded = crate::cli::file_mentions::expand(&input, &workspace);
+            let accepts = |path: &std::path::Path| {
+                provider
+                    .as_ref()
+                    .is_some_and(|provider| provider.accepts_attachment(path))
+            };
+            let message = turn_message(
+                &expanded,
+                &input,
+                &chips,
+                named.clone(),
+                &workspace,
+                &accepts,
+            );
+            let steer = crate::app::runtime::Steer {
+                message,
+                original: QueuedMessage {
+                    text: input,
+                    chips,
+                    named,
+                },
+            };
+            let _ = event_tx.send(super::events::AppEvent::SteerReady {
+                conversation,
+                steer,
+            });
+        });
+    }
+
+    /// Вклинившееся сообщение собрано. Ход успел закончиться — оно идёт следующим ходом.
+    pub(crate) fn on_steer_ready(
+        &mut self,
+        conversation: ConversationId,
+        steer: crate::app::runtime::Steer,
+    ) {
+        let Some(target) = self.state.conversations.get_mut(conversation) else {
+            return;
+        };
+        if target.agent_task.is_some() || target.preparing.is_some() {
+            target.control.steer(steer);
+        } else {
+            target.queued.push_front(steer.original);
+        }
     }
 
     /// Сообщение собрано: запустить ход, если сборку не отменили (Esc, `/clear`).
@@ -237,10 +293,6 @@ impl App {
             return;
         };
         target.queue_paused = false;
-        if next.is_command() {
-            self.run_queued_command(&next.text).await;
-            return;
-        }
         if let Err(error) = self
             .send_user_text(conversation, next.text, next.chips, next.named)
             .await
@@ -250,21 +302,6 @@ impl App {
                 .messages
                 .push(crate::provider::ChatMessage::ui_system(&format!(
                     "Queued message failed: {error}"
-                )));
-        }
-    }
-}
-
-impl App {
-    /// Команда из очереди — как набранная сейчас. `/quit` в очередь не попадает.
-    async fn run_queued_command(&mut self, text: &str) {
-        let result = self.commands.execute(text, &mut self.state, &self.config);
-        if let Err(error) = self.apply_command_result(result).await {
-            self.state
-                .focused_mut()
-                .messages
-                .push(crate::provider::ChatMessage::ui_system(&format!(
-                    "Queued command failed: {error}"
                 )));
         }
     }
@@ -459,22 +496,6 @@ mod tests {
         assert!(message.content.contains("a.pdf"), "{}", message.content);
         assert!(message.content.contains("own.md"), "{}", message.content);
         assert!(!message.content.contains("notes.md"));
-    }
-
-    /// Команда действует на чат в фокусе: в другом чате она ждёт, обычный текст — нет.
-    #[test]
-    fn a_queued_command_waits_for_its_chat_to_be_focused() {
-        let mut state = state();
-        let mut other = Conversation::fresh_main(None);
-        other.kind = crate::app::conversation::ConversationKind::Session;
-        other.queued.push_back(queued("/compact"));
-        let other_id = other.id;
-        state.conversations.add_background(other);
-        assert_eq!(next_ready_queue(&state.conversations), None);
-        if let Some(conv) = state.conversations.get_mut(other_id) {
-            conv.queued[0] = queued("plain text");
-        }
-        assert_eq!(next_ready_queue(&state.conversations), Some(other_id));
     }
 
     #[test]

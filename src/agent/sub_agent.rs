@@ -67,6 +67,7 @@ async fn run(
 
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let spec = TurnSpec {
+        control: None,
         conversation,
         provider,
         messages: vec![ChatMessage::user(&prompt)],
@@ -320,6 +321,7 @@ mod tests {
         let conversation = ConversationId::next();
         let turn = tokio::spawn(run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation,
                 provider: Arc::clone(&parent) as Arc<dyn LLMProvider>,
                 messages: vec![ChatMessage::user("go")],

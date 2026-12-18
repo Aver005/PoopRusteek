@@ -1133,6 +1133,7 @@ async fn drive(
         // Как `App::send_turn`: ход начат — заметки фоновых агентов ждут его конца.
         reduce::apply(&mut history, &AgentEvent::Started);
         let root_handle = harness.runtime.spawn(TurnSpec {
+            control: None,
             conversation: root,
             provider: Arc::clone(&harness.provider),
             // Как в TUI: заметки только для глаз человека модели не уходят.

@@ -127,7 +127,7 @@ pub fn placeholder(state: &AppState) -> &'static str {
     }
     if focused.generation.active {
         if focused.queued.is_empty() {
-            "Type a follow-up \u{2014} Enter queues it until the turn ends\u{2026}"
+            "Steer the agent \u{2014} it reads this after the current step\u{2026}"
         } else {
             "Add another message to the queue\u{2026}"
         }
@@ -372,7 +372,7 @@ mod tests {
         state.focused_mut().generation.active = true;
         let running = placeholder(&state);
         assert!(landing != chat && chat != running && landing != running);
-        assert!(running.contains("queue"));
+        assert!(running.contains("Steer"));
     }
 
     #[test]

@@ -243,6 +243,11 @@ pub enum AppEvent {
         ticket: u64,
         message: ChatMessage,
     },
+    /// Сообщение, вклинившееся в ход, собрано в фоне (`@файлы`, вложения).
+    SteerReady {
+        conversation: ConversationId,
+        steer: crate::app::runtime::Steer,
+    },
 
     /// Файл локальной сессии прочитан в фоне (`/load`, `/resume`). `generation`
     /// — номер открытия: ответ на устаревшее отбрасывается.

@@ -104,6 +104,19 @@ Cross-task request/response uses `Arc<Mutex<Option<T>>> + tokio::Notify`:
 
 Every agent turn — normal, sidechat, or sub-agent — is described by a `TurnSpec { conversation, provider, messages, system_prompt, model, temperature, max_tokens, max_steps, max_tools_per_step, context, unattended }` and launched by `AgentRuntime::spawn(spec)` (`app/runtime.rs`), which `tokio::spawn`s `run_agent_loop(...)`. `unattended` only removes what needs a watching human (questions, timers, nested `task`); tools still ask, and the harness answers those requests from an `ApprovePolicy`. There is no approval bypass.
 
+**Steering a running turn (`TurnControl`, `app/runtime.rs`).** A focused chat's
+turn gets `TurnSpec.control = Some(Conversation::control)`; background turns,
+sub-agents and the harness pass `None`. At the top of every step
+`run_agent_loop` (1) compares `control.plan()` with `gate.plan` and on a change
+rebuilds the decorated prompt and the native tool list and tells the model with
+a system note, (2) drains `take_steer()` into its history and emits each
+message as `AgentEvent::Message`, so the app copy gets it in the same place. A
+final answer with a non-empty inbox continues instead of `Done`. Messages are
+assembled off the loop (`steer_user_text` → `AppEvent::SteerReady`); whatever
+the turn did not take goes to the front of the queue (`reclaim_steer` on
+`Done`/`Failed` and in `abort_turn_of`). The provider and model stay fixed for
+the turn: a gateway account switch mid-turn would need `flatten_for_switch`.
+
 ## SUB-AGENTS (`agent/sub_agent.rs`, `runner.rs`, `/agent` `/agents`)
 
 Reference: Claude Code. Spawned by **the model** (a `task` tool call, special-cased in `agent/tools_step.rs::execute_tool_call` like `question`) and by **the user** (`/agent <prompt>`).

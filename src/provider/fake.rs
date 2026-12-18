@@ -50,6 +50,8 @@ pub struct FakeProvider {
     tool_calls: Mutex<Vec<crate::provider::ToolCall>>,
     /// Сценарий для первого форка — так тест ведёт суб-агента.
     fork_responses: Mutex<Option<Vec<String>>>,
+    /// Зовётся с номером запроса до ответа: так тест вмешивается посреди хода.
+    on_request: Option<Box<dyn Fn(usize) + Send + Sync>>,
 }
 
 impl FakeProvider {
@@ -74,7 +76,13 @@ impl FakeProvider {
             resets: Mutex::new(0),
             finish_reason: "stop".to_string(),
             tool_calls: Mutex::new(Vec::new()),
+            on_request: None,
         }
+    }
+
+    pub fn on_request(mut self, hook: impl Fn(usize) + Send + Sync + 'static) -> Self {
+        self.on_request = Some(Box::new(hook));
+        self
     }
 
     /// Ответить родными вызовами инструментов: они приходят вместе с
@@ -146,10 +154,14 @@ impl FakeProvider {
     }
 
     fn record(&self, request: &CompletionRequest) {
-        self.seen_requests
-            .lock()
-            .unwrap()
-            .push(request.messages.clone());
+        let index = {
+            let mut seen = self.seen_requests.lock().unwrap();
+            seen.push(request.messages.clone());
+            seen.len() - 1
+        };
+        if let Some(hook) = &self.on_request {
+            hook(index);
+        }
         self.seen_tools
             .lock()
             .unwrap()

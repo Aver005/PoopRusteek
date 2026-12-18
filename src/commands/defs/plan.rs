@@ -30,9 +30,9 @@ impl Command for PlanCommand {
                 ));
             }
         };
-        state.focused_mut().plan_mode = next;
+        state.focused_mut().set_plan_mode(next);
         state.push_ui_system(if next {
-            "📋 Plan mode ON — the agent reads and proposes; write and edit are disabled, every command asks first. /plan to leave."
+            "📋 Plan mode ON — the agent reads and proposes; write and edit are disabled, every command asks first. A running turn follows from its next step. /plan to leave."
         } else {
             "📋 Plan mode OFF — the agent may change files again."
         });

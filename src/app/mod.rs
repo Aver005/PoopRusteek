@@ -561,10 +561,10 @@ impl AppState {
     /// Append a system message to the focused conversation.
     pub fn push_system(&mut self, content: &str) {
         // Заметка уходит в сессию и модели: ключ, попавший в текст, вычёркивается здесь.
+        // Во время хода она ждёт его конца: посреди хода оборвала бы поток и порядок вызовов.
         let content = crate::secrets::redact::redact(content);
         self.focused_mut()
-            .messages
-            .push(ChatMessage::system(&content));
+            .deliver_note(ChatMessage::system(&content));
     }
 
     /// Сообщение только для человека. Не путать с `push_system`: тот уезжает
@@ -1110,6 +1110,10 @@ impl App {
                 self.on_turn_message_ready(conversation, ticket, message)
                     .await;
             }
+            AppEvent::SteerReady {
+                conversation,
+                steer,
+            } => self.on_steer_ready(conversation, steer),
             AppEvent::LocalSessionRead {
                 conversation,
                 generation,
@@ -1370,6 +1374,8 @@ impl App {
         };
         handle.abort();
         conv.fenced = true;
+        // Не забранное ходом — в очередь: Esc вернёт его в поле ввода.
+        conv.reclaim_steer();
         let event_tx = self.event_tx.clone();
         tokio::spawn(async move {
             // Ждём саму задачу: её отправки встают в очередь раньше забора.
@@ -1499,7 +1505,9 @@ impl App {
                 &session_id,
             )
             .with_output_cap(self.config.provider.max_tokens),
+            control: Some(std::sync::Arc::clone(&target.control)),
         };
+        target.control.set_plan(target.plan_mode);
 
         let _ = self.event_tx.send(AppEvent::Agent {
             conversation,
@@ -1534,6 +1542,7 @@ impl App {
             // Цель отката знает только журнал, поэтому этот экран открывает
             // диспетчер команды, а не общий путь.
             ConfirmAction::Undo => return,
+            ConfirmAction::Interrupt(command) => ConfirmState::interrupt(&command),
         };
         self.state.modal = Some(Modal::Confirm(cs));
     }

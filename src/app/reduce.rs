@@ -152,6 +152,8 @@ pub fn apply(conversation: &mut Conversation, event: &AgentEvent) -> Option<Turn
         }
         AgentEvent::Done(_) => {
             conversation.current_tool = None;
+            // Написанное в последний миг уходит следующим ходом.
+            conversation.reclaim_steer();
             conversation.finish_turn("FINISHED");
             conversation.flush_deferred();
             turn_end(event)
@@ -160,6 +162,7 @@ pub fn apply(conversation: &mut Conversation, event: &AgentEvent) -> Option<Turn
             conversation.current_tool = None;
             // Упавший ход не отправляет очередь сам: решает человек.
             conversation.queue_paused = true;
+            conversation.reclaim_steer();
             conversation.finish_turn("ABORTED");
             // Причина остаётся в истории: строка состояния её забывала, а модель
             // следующего хода не знала, что прошлый оборвался.

@@ -240,8 +240,20 @@ impl App {
                         events::ConfirmAction::Wipe => self.execute_wipe().await,
                         events::ConfirmAction::Update => self.start_manual_update(),
                         events::ConfirmAction::Undo => self.spawn_undo(),
+                        events::ConfirmAction::Interrupt(command) => {
+                            self.cancel_focused_turn().await;
+                            let result =
+                                self.commands
+                                    .execute(&command, &mut self.state, &self.config);
+                            return self.apply_command_result(result).await;
+                        }
                     },
-                    Some(false) => {}
+                    // Отказ остановить ход: команда возвращается в поле, ход идёт дальше.
+                    Some(false) => {
+                        if let events::ConfirmAction::Interrupt(command) = cs.action {
+                            self.state.input.append_restored(&command, Vec::new());
+                        }
+                    }
                     None => {
                         self.state.modal = Some(Modal::Confirm(cs));
                     }

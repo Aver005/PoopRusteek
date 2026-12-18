@@ -15,11 +15,69 @@ pub trait Command: Send + Sync {
         ""
     }
     fn execute(&self, args: &str, state: &mut AppState, config: &Config) -> CommandResult;
-    /// Выполняется сразу и во время хода, не трогая его историю. Остальные ждут в очереди.
-    fn runs_during_turn(&self) -> bool {
-        false
-    }
 }
+
+/// Что делать с командой, набранной во время хода.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuringTurn {
+    /// Выполнить сразу: команда не переписывает историю и рабочее место хода.
+    Now,
+    /// Спросить, остановить ход и выполнить.
+    Interrupt,
+}
+
+/// Команды, которые во время хода выполняются сразу. Новая команда сюда не
+/// попадает сама: по умолчанию ход останавливается, это безопасно.
+const RUN_DURING_TURN: &[&str] = &[
+    "accounts",
+    "agent",
+    "agents",
+    "attach",
+    "autoupdate",
+    "btw",
+    "bypass",
+    "cache-providers",
+    "chats",
+    "debug",
+    "default-compact",
+    "doctor",
+    "export",
+    "help",
+    "instructions",
+    "jobs",
+    "landing",
+    "logout",
+    "mcp",
+    "models",
+    "new",
+    "panel",
+    "pin",
+    "plan",
+    "profile",
+    "providers",
+    "ps",
+    "quit",
+    "rag",
+    "rag-limit",
+    "rate",
+    "refetch-providers",
+    "roles",
+    "routes",
+    "search",
+    "secrets",
+    "serve",
+    "server",
+    "session",
+    "skills",
+    "themes",
+    "timers",
+    "tools",
+    "update",
+    "usage",
+    "version",
+    "whitelist",
+    "wipe",
+];
 
 pub enum JobCommandAction {
     List,
@@ -456,11 +514,16 @@ impl CommandRegistry {
         }
     }
 
-    /// Можно ли выполнить набранную команду, не дожидаясь конца хода.
-    pub fn runs_during_turn(&self, input: &str) -> bool {
-        parse_input(input.trim())
-            .and_then(|(name, _)| self.commands.get(name))
-            .is_some_and(|cmd| cmd.runs_during_turn())
+    /// Что делать с набранной командой, пока идёт ход. Неизвестная — сразу: она лишь сообщит об ошибке.
+    pub fn during_turn(&self, input: &str) -> DuringTurn {
+        match parse_input(input.trim()) {
+            Some((name, _))
+                if self.commands.contains_key(name) && !RUN_DURING_TURN.contains(&name) =>
+            {
+                DuringTurn::Interrupt
+            }
+            _ => DuringTurn::Now,
+        }
     }
 
     pub fn suggest(&self, query: &str) -> Vec<CommandSuggestion> {
@@ -567,6 +630,19 @@ mod tests {
     }
 
     /// (c) `suggest("")` lists every registered command.
+    /// Список «сразу» не отстаёт от реестра: опечатка или переименование видны тут.
+    #[test]
+    fn every_command_run_during_a_turn_is_registered() {
+        let registry = CommandRegistry::new();
+        for name in RUN_DURING_TURN {
+            assert!(registry.commands.contains_key(*name), "/{name}");
+        }
+        assert_eq!(registry.during_turn("/help"), DuringTurn::Now);
+        assert_eq!(registry.during_turn("/clear"), DuringTurn::Interrupt);
+        assert_eq!(registry.during_turn("/compact 2"), DuringTurn::Interrupt);
+        assert_eq!(registry.during_turn("/nope"), DuringTurn::Now);
+    }
+
     #[test]
     fn suggest_empty_query_returns_every_registered_command() {
         let registry = CommandRegistry::new();

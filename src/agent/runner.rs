@@ -39,18 +39,19 @@ pub async fn run_agent_loop(
         max_steps,
         max_tools_per_step,
         unattended,
-        gate,
+        mut gate,
         tool_output_limit,
         context,
+        control,
     } = spec;
     let mut collected_tool_calls = Vec::new();
     let mut retries = RetryBudget::default();
     let mut compaction = CompactionState::default();
     let mut repeats = RepeatGuard::default();
     let catalog = ToolCatalog::snapshot(&tools, &mcp).await;
-    let native_tools = native_tool_definitions(&provider, &tools, &mcp, &gate).await;
+    let mut native_tools = native_tool_definitions(&provider, &tools, &mcp, &gate).await;
     // Суб-агент получает исходный промпт и сам добавляет свои ограничения.
-    let model_prompt = gate.decorate(&system_prompt);
+    let mut model_prompt = gate.decorate(&system_prompt);
 
     inject_semantic_hint(conversation, &semantic, &mut messages).await;
 
@@ -64,28 +65,40 @@ pub async fn run_agent_loop(
         turn_from: messages.len(),
     };
 
-    let ctx = ToolExecContext {
-        conversation,
-        provider: &provider,
-        tools: &tools,
-        mcp: &mcp,
-        system_prompt: &system_prompt,
-        model: &model,
-        temperature,
-        max_tokens,
-        max_steps,
-        max_tools_per_step,
-        unattended,
-        gate: &gate,
-        tool_output_limit,
-        event_tx: &event_tx,
-        semantic: &semantic,
-        context: &context,
-    };
-
     for step in 0..max_steps {
         let trace = StepTrace::new(conversation, step + 1, max_steps);
+        // Человек мог переключить план или написать, пока шёл прошлый шаг.
+        if let Some(control) = &control {
+            if control.plan() != gate.plan {
+                gate.plan = control.plan();
+                model_prompt = gate.decorate(&system_prompt);
+                native_tools = native_tool_definitions(&provider, &tools, &mcp, &gate).await;
+                messages.push(ChatMessage::system(plan_switched_note(gate.plan)));
+            }
+            for steer in control.take_steer() {
+                messages.push(steer.message.clone());
+                emit(&event_tx, conversation, AgentEvent::Message(steer.message));
+            }
+        }
         trace.start(messages.len());
+        let ctx = ToolExecContext {
+            conversation,
+            provider: &provider,
+            tools: &tools,
+            mcp: &mcp,
+            system_prompt: &system_prompt,
+            model: &model,
+            temperature,
+            max_tokens,
+            max_steps,
+            max_tools_per_step,
+            unattended,
+            gate: &gate,
+            tool_output_limit,
+            event_tx: &event_tx,
+            semantic: &semantic,
+            context: &context,
+        };
 
         let used = apply_ladder(&compaction_ctx, &mut messages, &mut compaction).await;
 
@@ -229,6 +242,8 @@ pub async fn run_agent_loop(
                 &collected_tool_calls,
             ) {
                 StepEnd::Retry => continue,
+                // Ответ готов, но человек успел написать: ход продолжается с его сообщением.
+                StepEnd::Answer(_) if control.as_ref().is_some_and(|c| c.has_steer()) => continue,
                 StepEnd::Answer(text) => {
                     trace.turn_done(&text, collected_tool_calls.len());
                     ctx.emit(AgentEvent::Done(AgentResult {
@@ -286,10 +301,35 @@ pub async fn run_agent_loop(
     }
 
     trace::turn_out_of_steps(conversation, max_steps, collected_tool_calls.len());
-    ctx.emit(AgentEvent::Failed(turn_failure(
-        &format!("Reached the limit of {max_steps} agent steps before a final answer."),
-        &collected_tool_calls,
-    )));
+    emit(
+        &event_tx,
+        conversation,
+        AgentEvent::Failed(turn_failure(
+            &format!("Reached the limit of {max_steps} agent steps before a final answer."),
+            &collected_tool_calls,
+        )),
+    );
+}
+
+/// Событие хода вне шага, где `ToolExecContext` ещё или уже не собран.
+fn emit(
+    event_tx: &mpsc::UnboundedSender<AppEvent>,
+    conversation: ConversationId,
+    event: AgentEvent,
+) {
+    let _ = event_tx.send(AppEvent::Agent {
+        conversation,
+        event,
+    });
+}
+
+/// Модели о переключении плана посреди хода: промпт и инструменты уже другие.
+fn plan_switched_note(on: bool) -> &'static str {
+    if on {
+        "The user switched PLAN MODE on: from now on investigate and propose only, do not change files or run commands that change anything."
+    } else {
+        "The user switched PLAN MODE off: you may now edit files and run commands to carry out the plan."
+    }
 }
 
 /// Сколько места у причины в тексте провала хода.
@@ -1280,6 +1320,163 @@ mod tests {
     use super::*;
     use crate::provider::fake::FakeProvider;
 
+    fn steer(text: &str) -> crate::app::runtime::Steer {
+        crate::app::runtime::Steer {
+            message: ChatMessage::user(text),
+            original: crate::app::conversation::QueuedMessage {
+                text: text.to_string(),
+                chips: Vec::new(),
+                named: Vec::new(),
+            },
+        }
+    }
+
+    /// Человек написал, пока модель отвечала: готовый ответ не закрывает ход,
+    /// следующий шаг уходит с его сообщением сразу за ответом.
+    #[tokio::test]
+    async fn a_message_written_during_the_answer_keeps_the_turn_going() {
+        let control = Arc::new(crate::app::runtime::TurnControl::default());
+        let hook_control = Arc::clone(&control);
+        let fake = Arc::new(
+            FakeProvider::with_responses(vec!["Done with A.".into(), "Switched to B.".into()])
+                .on_request(move |index| {
+                    if index == 0 {
+                        hook_control.steer(steer("use B instead"));
+                    }
+                }),
+        );
+        let provider: Arc<dyn LLMProvider> = fake.clone();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        // Вызов, ждущий подтверждения, повесил бы тест: срок превращает это в провал.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_agent_loop(
+                TurnSpec {
+                    control: Some(Arc::clone(&control)),
+                    conversation: ConversationId::next(),
+                    provider,
+                    messages: vec![ChatMessage::user("do A")],
+                    system_prompt: "system".to_string(),
+                    model: "fake".to_string(),
+                    temperature: 0.0,
+                    max_tokens: 128,
+                    max_steps: 4,
+                    max_tools_per_step: 4,
+                    unattended: false,
+                    gate: crate::tools::gate::ToolGate::default(),
+                    tool_output_limit: 0,
+                    context: crate::context::ContextSpec::default(),
+                },
+                Arc::new(ToolRegistry::new()),
+                Arc::new(tokio::sync::Mutex::new(MCPManager::new())),
+                SemanticService::disabled(),
+                event_tx,
+            ),
+        )
+        .await
+        .expect("the turn finished");
+
+        let second = fake.request(1).expect("the turn went on to a second step");
+        let tail: Vec<&str> = second
+            .iter()
+            .rev()
+            .take(2)
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(tail, ["use B instead", "Done with A."]);
+        let mut delivered = false;
+        let mut done = None;
+        while let Ok(event) = event_rx.try_recv() {
+            match event {
+                AppEvent::Agent {
+                    event: AgentEvent::Message(message),
+                    ..
+                } if message.content == "use B instead" => delivered = true,
+                AppEvent::Agent {
+                    event: AgentEvent::Done(result),
+                    ..
+                } => done = Some(result.text),
+                _ => {}
+            }
+        }
+        assert!(delivered, "the app gets the message in its place");
+        assert_eq!(done.as_deref(), Some("Switched to B."));
+        assert!(!control.has_steer());
+    }
+
+    /// `/plan on` посреди хода: шаг, во время которого его включили, доживает как был,
+    /// а со следующего промпт несёт режим плана и запись закрыта.
+    #[tokio::test]
+    async fn plan_mode_switched_during_a_turn_applies_from_the_next_step() {
+        let control = Arc::new(crate::app::runtime::TurnControl::default());
+        let hook_control = Arc::clone(&control);
+        let fake = Arc::new(
+            FakeProvider::with_responses(vec![
+                "<tool_use><name>todo</name><arguments>{\"todos\":[{\"content\":\"look\",\"status\":\"pending\"}]}</arguments></tool_use>".into(),
+                "<tool_use><name>write</name><arguments>{\"path\":\"a.txt\",\"content\":\"x\"}</arguments></tool_use>".into(),
+                "Planned.".into(),
+            ])
+            .on_request(move |index| {
+                if index == 0 {
+                    hook_control.set_plan(true);
+                }
+            }),
+        );
+        let provider: Arc<dyn LLMProvider> = fake.clone();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        // Вызов, ждущий подтверждения, повесил бы тест: срок превращает это в провал.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_agent_loop(
+                TurnSpec {
+                    control: Some(Arc::clone(&control)),
+                    conversation: ConversationId::next(),
+                    provider,
+                    messages: vec![ChatMessage::user("write a.txt")],
+                    system_prompt: "system".to_string(),
+                    model: "fake".to_string(),
+                    temperature: 0.0,
+                    max_tokens: 128,
+                    max_steps: 4,
+                    max_tools_per_step: 4,
+                    unattended: false,
+                    gate: crate::tools::gate::ToolGate::default(),
+                    tool_output_limit: 0,
+                    context: crate::context::ContextSpec::default(),
+                },
+                Arc::new(ToolRegistry::new()),
+                Arc::new(tokio::sync::Mutex::new(MCPManager::new())),
+                SemanticService::disabled(),
+                event_tx,
+            ),
+        )
+        .await
+        .expect("the turn finished");
+
+        let second = fake.request(1).expect("a second step");
+        assert!(
+            second
+                .iter()
+                .any(|m| m.content.contains("switched PLAN MODE on")),
+            "the model is told"
+        );
+        let mut refused = false;
+        while let Ok(event) = event_rx.try_recv() {
+            if let AppEvent::Agent {
+                event: AgentEvent::Message(message),
+                ..
+            } = event
+                && message.role == crate::provider::Role::Tool
+            {
+                refused |= message.tool_error;
+            }
+        }
+        assert!(
+            refused,
+            "the write already running into plan mode is refused"
+        );
+    }
+
     /// The provider seam is substitutable: with a `FakeProvider` the agent loop
     /// runs to completion — streaming visible text, then `AgentEvent::Done` — with no
     /// network, no proof-of-work, and no DeepSeek token.
@@ -1294,6 +1491,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 messages: vec![ChatMessage::user("hi")],
@@ -1367,6 +1565,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 messages: vec![ChatMessage::user("hi")],
@@ -1593,6 +1792,7 @@ mod tests {
             ..Default::default()
         };
         let events = run_approving(TurnSpec {
+            control: None,
             conversation: ConversationId::next(),
             provider: Arc::clone(&provider) as Arc<dyn LLMProvider>,
             messages: vec![ChatMessage::user("read every file")],
@@ -1647,6 +1847,7 @@ mod tests {
         let cid = ConversationId::next();
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 messages: vec![ChatMessage::user("hi")],
@@ -1772,6 +1973,7 @@ mod tests {
         let cid = ConversationId::next();
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 messages: vec![ChatMessage::user("hi")],
@@ -1828,6 +2030,7 @@ mod tests {
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 messages: vec![ChatMessage::user("go")],
@@ -1895,6 +2098,7 @@ mod tests {
         let cid = ConversationId::next();
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 messages: vec![ChatMessage::user("hi")],
@@ -1947,6 +2151,7 @@ mod tests {
             let (event_tx, _event_rx) = mpsc::unbounded_channel();
             run_agent_loop(
                 TurnSpec {
+                    control: None,
                     conversation: ConversationId::next(),
                     provider,
                     messages: vec![ChatMessage::user("go")],
@@ -1991,6 +2196,7 @@ mod tests {
                 }]),
         );
         let events = run_approving(TurnSpec {
+            control: None,
             conversation: ConversationId::next(),
             provider,
             messages: vec![ChatMessage::user("read the manifest")],
@@ -2063,6 +2269,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 messages: vec![ChatMessage::user("hi")],
@@ -2148,6 +2355,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 messages: vec![ChatMessage::user("go")],
@@ -2224,6 +2432,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 messages: vec![ChatMessage::user("go")],
@@ -2276,6 +2485,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 messages: vec![ChatMessage::user("go")],
@@ -2359,6 +2569,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 messages: vec![ChatMessage::user("go")],
@@ -2442,6 +2653,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 messages: vec![ChatMessage::user("go")],
@@ -2521,6 +2733,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 messages: vec![ChatMessage::user("go")],
@@ -2594,6 +2807,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 // Ids deliberately unlike the message indices, so a spill named
@@ -2705,6 +2919,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 messages: vec![
@@ -2791,6 +3006,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 messages: overfull_history("go", &"o".repeat(33_000), &"r".repeat(300)),
@@ -2874,6 +3090,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 // 15k tokens of user text alone, against a 12k usable window.
@@ -2964,6 +3181,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider,
                 // The same history rung 2 refuses to re-seed, over three steps.
@@ -3028,6 +3246,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: ConversationId::next(),
                 provider,
                 // The same 92%-full history that resets a server-side session.
@@ -3083,6 +3302,7 @@ mod tests {
 
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation: cid,
                 provider: Arc::clone(fake) as Arc<dyn LLMProvider>,
                 messages,
@@ -3255,6 +3475,7 @@ mod tests {
         let (event_tx, _event_rx) = mpsc::unbounded_channel();
         run_agent_loop(
             TurnSpec {
+                control: None,
                 conversation,
                 provider,
                 messages: vec![ChatMessage::user("remind me")],

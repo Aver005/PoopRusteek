@@ -56,6 +56,8 @@ pub(super) struct DockModel {
     pub children: Vec<ChildRow>,
     /// Сколько сообщений ждёт, что первое, и стоит ли очередь после упавшего хода.
     pub queue: Option<(usize, String, bool)>,
+    /// Вклинившиеся сообщения, которые ход ещё не забрал: сколько и первое.
+    pub steer: Option<(usize, String)>,
     /// Сколько агентов не поместилось. Показаны отдельной строкой дерева;
     /// ни с очередью, ни со сводкой GOAL они не смешиваются.
     pub hidden_agents: usize,
@@ -81,6 +83,7 @@ impl DockModel {
             + self.children.len()
             + usize::from(self.overflow_row())
             + usize::from(self.queue.is_some())
+            + usize::from(self.steer.is_some())
             + usize::from(!self.summary.is_empty());
         rows as u16
     }
@@ -164,6 +167,13 @@ pub(super) fn model(state: &AppState) -> DockModel {
             .unwrap_or_default();
         (focused.queued.len(), next, focused.queue_paused)
     });
+    let pending = focused.control.pending();
+    let steer = pending.first().map(|first| {
+        (
+            pending.len(),
+            crate::util::one_line_label(first, QUEUE_PREVIEW_CHARS),
+        )
+    });
 
     let mut summary = Vec::new();
     if let Some((long, short)) = goal_text(state) {
@@ -237,6 +247,7 @@ pub(super) fn model(state: &AppState) -> DockModel {
         main,
         children,
         queue,
+        steer,
         hidden_agents,
         summary,
     }
@@ -336,6 +347,21 @@ fn child_line<'a>(row: &ChildRow, last: bool, width: usize, theme: &Theme) -> Li
     two_sided(width, lead, &right, theme)
 }
 
+/// Сообщения, которые модель прочтёт после текущего шага.
+fn steer_line<'a>(count: usize, next: &str, width: usize, theme: &Theme) -> Line<'a> {
+    let lead = vec![
+        Span::styled(
+            format!(" after this step {count}"),
+            Style::default().fg(theme.accent),
+        ),
+        Span::styled(
+            format!(" \u{00B7} {next}"),
+            Style::default().fg(theme.text_soft),
+        ),
+    ];
+    two_sided(width, lead, "", theme)
+}
+
 fn queue_line<'a>(count: usize, next: &str, paused: bool, width: usize, theme: &Theme) -> Line<'a> {
     if paused {
         // Ход упал, а сообщения ждут решения человека.
@@ -422,6 +448,9 @@ pub(crate) fn render_dock(frame: &mut Frame, area: Rect, state: &AppState, theme
                 Style::default().fg(theme.text_dim),
             ),
         ]));
+    }
+    if let Some((count, next)) = &model.steer {
+        lines.push(steer_line(*count, next, width, theme));
     }
     if let Some((count, next, paused)) = &model.queue {
         lines.push(queue_line(*count, next, *paused, width, theme));
@@ -518,6 +547,23 @@ mod tests {
             });
         let model = model(&state);
         assert_eq!(model.queue.as_ref().map(|(count, _, _)| *count), Some(1));
+        assert_eq!(height(&state), 2);
+    }
+
+    #[test]
+    fn a_steer_waiting_for_the_next_step_gets_its_own_line() {
+        let mut state = idle_state();
+        state.focused_mut().generation.active = true;
+        state.focused().control.steer(crate::app::runtime::Steer {
+            message: crate::provider::ChatMessage::user("stop, use the other file"),
+            original: crate::app::conversation::QueuedMessage {
+                text: "stop, use the other file".to_string(),
+                chips: Vec::new(),
+                named: Vec::new(),
+            },
+        });
+        let model = model(&state);
+        assert_eq!(model.steer.as_ref().map(|(count, _)| *count), Some(1));
         assert_eq!(height(&state), 2);
     }
 

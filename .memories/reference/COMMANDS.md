@@ -20,6 +20,13 @@
 - **Dispatch** `CommandRegistry::execute()` — parses `/{command} [args]`, returns a `CommandResult`.
 - Input NOT starting with `/` → goes to the agent loop.
 - Command files live in `src/commands/defs/` (one file per command).
+- **During a turn** (`submit_input`): `CommandRegistry::during_turn` — names in
+  `RUN_DURING_TURN` run at once (`DuringTurn::Now`); every other registered
+  command opens `ConfirmState::interrupt` and on «yes» runs after
+  `cancel_focused_turn` (`DuringTurn::Interrupt`), on «no» goes back to the
+  input. A new command is `Interrupt` until added to the list; a test checks the
+  list against the registry. Plain text during a turn steers it
+  (`TurnControl`, see `ARCHITECTURE.md`); Alt/Ctrl+Enter queues it instead.
 
 ### `CommandResult` variants (`src/commands/mod.rs`)
 `Handled` · `Detached(fn)` · `NeedsAgent(String)` · `LoadSession(String)` ·

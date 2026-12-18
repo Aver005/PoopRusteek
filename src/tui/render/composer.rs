@@ -31,8 +31,9 @@ fn hint_variants(state: &AppState) -> &'static [&'static str] {
         ]
     } else if state.focused().generation.active {
         &[
-            "Esc cancel \u{00B7} Enter queue \u{00B7} Shift+Enter newline",
-            "Esc cancel \u{00B7} Enter queue",
+            "Esc cancel \u{00B7} Enter steer \u{00B7} Alt/Ctrl+Enter queue \u{00B7} Shift+Enter newline",
+            "Esc cancel \u{00B7} Enter steer \u{00B7} Alt/Ctrl+Enter queue",
+            "Esc cancel \u{00B7} Enter steer",
             "Esc cancel",
         ]
     } else if !state.focused().queued.is_empty() {
@@ -113,7 +114,7 @@ mod tests {
         let mut state = state();
         state.focused_mut().generation.active = true;
         let hint = box_hint(&state, 100).expect("hint");
-        assert!(hint.contains("Esc cancel") && hint.contains("Enter queue"));
+        assert!(hint.contains("Esc cancel") && hint.contains("Enter steer"));
     }
 
     #[test]

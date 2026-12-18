@@ -525,6 +525,8 @@ pub enum ConfirmAction {
     /// `/undo` — overwrites a file of the user's, or deletes one the agent
     /// created. Same class of action as `/wipe`, so the same guard.
     Undo,
+    /// Команда, переписывающая историю, набрана во время хода: остановить ход и выполнить её.
+    Interrupt(String),
 }
 
 /// Насколько широкое разрешение даёт «да» в модалке подтверждения.
@@ -667,6 +669,22 @@ impl ConfirmState {
                 ConfirmLine::danger("Are you sure you want to update?"),
             ],
             action: ConfirmAction::Update,
+        }
+    }
+
+    pub fn interrupt(command: &str) -> Self {
+        Self {
+            title: "Stop the turn?".to_string(),
+            lines: vec![
+                ConfirmLine::normal(format!(
+                    "{command} changes this chat's history or workspace."
+                )),
+                ConfirmLine::soft(
+                    "The running turn stops first, as with Esc; then the command runs.",
+                ),
+                ConfirmLine::dim("No keeps the turn going and puts the command back in the input."),
+            ],
+            action: ConfirmAction::Interrupt(command.to_string()),
         }
     }
 

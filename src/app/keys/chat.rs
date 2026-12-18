@@ -5,7 +5,9 @@
 //! message turn).
 
 use crate::app::conversation::QueuedMessage;
+use crate::app::events::{ConfirmState, Modal};
 use crate::app::{App, AutocompleteState};
+use crate::commands::DuringTurn;
 use crate::error::AppResult;
 
 /// How `submit_input` left the turn: keep processing the key normally
@@ -94,7 +96,19 @@ impl App {
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.state.input.insert_newline();
             }
-            KeyCode::Enter => match self.submit_input().await? {
+            // В очередь после хода: Alt+Enter, а в Windows Terminal (там Alt+Enter — полный экран) Ctrl+Enter.
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) =>
+            {
+                match self.submit_input(true).await? {
+                    SubmitOutcome::Continue => {}
+                    SubmitOutcome::Consumed => return Ok(false),
+                    SubmitOutcome::Quit => return Ok(true),
+                }
+            }
+            KeyCode::Enter => match self.submit_input(false).await? {
                 SubmitOutcome::Continue => {}
                 SubmitOutcome::Consumed => return Ok(false),
                 SubmitOutcome::Quit => return Ok(true),
@@ -221,9 +235,10 @@ impl App {
     /// Handle plain Enter: backslash line-continuation, empty-goal nudges,
     /// then either goal-mode interception, a slash command, or a normal
     /// message turn (with `@file` expansion and attachments inlined for the
-    /// model but not the chat view). Пока ход идёт, обычный текст встаёт в
-    /// очередь и уходит, когда ход кончится.
-    async fn submit_input(&mut self) -> AppResult<SubmitOutcome> {
+    /// model but not the chat view). Пока ход идёт, текст вклинивается в него, а
+    /// команда выполняется сразу или, если переписывает историю, после остановки хода.
+    /// `queue` — Alt/Ctrl+Enter: во время хода сообщение ждёт его конца, а не вклинивается.
+    async fn submit_input(&mut self, queue: bool) -> AppResult<SubmitOutcome> {
         let buf = &self.state.input.buffer;
         let ends_with_backslash = buf.chars().last().is_some_and(|c| c == '\\')
             && self.state.input.cursor == buf.chars().count();
@@ -256,17 +271,13 @@ impl App {
             return Ok(SubmitOutcome::Continue);
         }
 
-        // Ввод цели во время хода не ставим в очередь: он меняет то, что ход
-        // читает. Команды встают в очередь и выполняются после хода по порядку.
+        // Ввод цели во время хода не принимаем: он меняет то, что ход читает.
         let turn_running =
             self.state.focused().generation.active || self.state.focused().preparing.is_some();
         let command = input.starts_with('/');
-        // `/btw` и подобные выполняются сразу; остальные команды ждут в очереди.
-        let queue_it = turn_running && !(command && self.commands.runs_during_turn(&input));
-        let quit = input.split_whitespace().next() == Some("/quit");
-        if turn_running && (self.state.goal.mode || quit) {
+        if turn_running && self.state.goal.mode && !command {
             self.state.status_message =
-                "This waits for the turn to end — Esc cancels it".to_string();
+                "GOAL input waits for the turn to end — Esc cancels it".to_string();
             return Ok(SubmitOutcome::Continue);
         }
 
@@ -288,29 +299,34 @@ impl App {
                 ));
         }
 
-        if queue_it {
-            let queued = if command {
-                // Команде файлы чипов нужны путями, а полоса `/attach` остаётся ходу.
-                QueuedMessage {
-                    text: with_paths,
-                    chips: Vec::new(),
-                    named: Vec::new(),
-                }
-            } else {
-                // Файлы `/attach` уходят с этим сообщением, а не с тем, что
-                // окажется в полосе вложений к концу хода.
-                QueuedMessage {
+        if turn_running && command {
+            // Команда, переписывающая историю, сначала спрашивает; остальные идут сразу, ниже.
+            if self.commands.during_turn(&with_paths) == DuringTurn::Interrupt {
+                self.state.modal = Some(Modal::Confirm(ConfirmState::interrupt(&with_paths)));
+                return Ok(SubmitOutcome::Continue);
+            }
+        } else if turn_running {
+            // Файлы `/attach` уходят с этим сообщением, а не с тем, что
+            // окажется в полосе вложений к концу хода.
+            let named = std::mem::take(&mut self.state.attached_files);
+            let focused = self.state.conversations.focused_id();
+            // Пока идёт компакция, ход не читает ящик: туда только очередь.
+            if queue || self.state.focused().compacting.is_some() {
+                self.state.focused_mut().queued.push_back(QueuedMessage {
                     text: input,
                     chips,
-                    named: std::mem::take(&mut self.state.attached_files),
-                }
-            };
-            self.state.focused_mut().queued.push_back(queued);
-            let what = if command { "runs" } else { "sent" };
-            self.state.status_message = format!(
-                "Queued ({}) — {what} when the turn ends",
-                self.state.focused().queued.len()
-            );
+                    named,
+                });
+                self.state.status_message = format!(
+                    "Queued ({}) — sent when the turn ends",
+                    self.state.focused().queued.len()
+                );
+            } else {
+                self.steer_user_text(focused, input, chips, named);
+                self.state.status_message =
+                    "Sent into the running turn — the model reads it after the current step"
+                        .to_string();
+            }
             return Ok(SubmitOutcome::Continue);
         }
 

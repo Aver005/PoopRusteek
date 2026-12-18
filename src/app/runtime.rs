@@ -19,6 +19,58 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+/// Сообщение, вклинившееся в ход: готовое для модели и исходное для очереди,
+/// если ход кончится раньше, чем его заберёт.
+#[derive(Debug, Clone)]
+pub struct Steer {
+    pub message: ChatMessage,
+    pub original: crate::app::conversation::QueuedMessage,
+}
+
+/// Связь человека с идущим ходом: сообщения между шагами и режим плана.
+/// Ход читает её в начале каждого шага; замки держатся только на копирование.
+#[derive(Debug, Default)]
+pub struct TurnControl {
+    steer: std::sync::Mutex<Vec<Steer>>,
+    plan: std::sync::atomic::AtomicBool,
+}
+
+impl TurnControl {
+    fn inbox(&self) -> std::sync::MutexGuard<'_, Vec<Steer>> {
+        self.steer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn steer(&self, steer: Steer) {
+        self.inbox().push(steer);
+    }
+
+    pub fn take_steer(&self) -> Vec<Steer> {
+        std::mem::take(&mut *self.inbox())
+    }
+
+    pub fn has_steer(&self) -> bool {
+        !self.inbox().is_empty()
+    }
+
+    /// Тексты ждущих сообщений — для дока.
+    pub fn pending(&self) -> Vec<String> {
+        self.inbox()
+            .iter()
+            .map(|s| s.original.text.clone())
+            .collect()
+    }
+
+    pub fn set_plan(&self, on: bool) {
+        self.plan.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn plan(&self) -> bool {
+        self.plan.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Everything needed to launch one agent turn.
 pub struct TurnSpec {
     pub conversation: ConversationId,
@@ -41,6 +93,9 @@ pub struct TurnSpec {
     /// Rung 1: window settings and spill directory for clearing old tool
     /// bodies. A default `ContextSpec` keeps the ladder off.
     pub context: crate::context::ContextSpec,
+    /// Человек у экрана: вклинивания и режим плана со следующего шага.
+    /// `None` — ход без человека (фон, суб-агент, харнесс).
+    pub control: Option<Arc<TurnControl>>,
 }
 
 impl TurnSpec {
@@ -75,6 +130,7 @@ impl TurnSpec {
             gate: crate::tools::gate::ToolGate::default(),
             tool_output_limit: config.context.tool_output_limit as usize,
             context: context.with_output_cap(config.provider.max_tokens),
+            control: None,
         }
     }
 
@@ -206,6 +262,7 @@ mod tests {
         let conversation = ConversationId::next();
         let call = "<tool_use><name>boom</name><arguments>{}</arguments></tool_use>";
         runtime.spawn(TurnSpec {
+            control: None,
             conversation,
             provider: Arc::new(FakeProvider::with_response(call)),
             messages: vec![ChatMessage::user("go")],

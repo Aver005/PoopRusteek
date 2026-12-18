@@ -67,13 +67,6 @@ pub struct QueuedMessage {
     pub named: Vec<crate::provider::AttachedFile>,
 }
 
-impl QueuedMessage {
-    /// `/команда`, набранная во время хода: выполнится, когда ход кончится.
-    pub fn is_command(&self) -> bool {
-        self.text.starts_with('/')
-    }
-}
-
 /// A parked (non-focused) conversation: it owns its own messages, forked
 /// provider/session, generation status, and agent task, so it keeps streaming
 /// independently while the user looks at something else.
@@ -110,7 +103,10 @@ pub struct Conversation {
     /// `[context] compact_mode`.
     pub compact_mode: Option<u8>,
     /// Режим плана: ход только читает и предлагает, `write`/`edit` запрещены.
+    /// Меняется через [`Conversation::set_plan_mode`]: идущий ход видит его со следующего шага.
     pub plan_mode: bool,
+    /// Связь с идущим ходом: вклинившиеся сообщения и режим плана.
+    pub control: std::sync::Arc<crate::app::runtime::TurnControl>,
     /// Rung 3 in flight: how many messages the compaction task snapshotted.
     /// `None` when idle — set for the whole run, cleared on every exit path.
     pub compacting: Option<usize>,
@@ -153,6 +149,7 @@ impl Conversation {
             context_used: 0,
             compact_mode: None,
             plan_mode: false,
+            control: Default::default(),
             compacting: None,
             deferred: Vec::new(),
             fenced: false,
@@ -244,6 +241,18 @@ impl Conversation {
             && last.role == crate::provider::Role::Assistant
         {
             last.content.push_str(chunk);
+        }
+    }
+
+    pub fn set_plan_mode(&mut self, on: bool) {
+        self.plan_mode = on;
+        self.control.set_plan(on);
+    }
+
+    /// Сообщения, которые ход не успел забрать, — в начало очереди: ничего не теряется.
+    pub fn reclaim_steer(&mut self) {
+        for steer in self.control.take_steer().into_iter().rev() {
+            self.queued.push_front(steer.original);
         }
     }
 
