@@ -427,6 +427,8 @@ pub struct AppState {
     /// Сколько таймеров взведено — для строки состояния. Обновляется тем же
     /// тиком, что их и будит (`app::timers`).
     pub timers_pending: usize,
+    /// Сводка последней дозагрузки моделей провайдеров («qwen4 2») — для панели.
+    pub provider_models: Option<String>,
     /// Context window of the provider, `tokens == 0` while unknown. Pinned on the
     /// entry it beats config — see `context::ContextBudget::learn_provider_window`.
     pub provider_context_window: crate::provider::ContextWindow,
@@ -536,6 +538,7 @@ impl AppState {
             attached_files: Vec::new(),
             goal: goal::GoalState::default(),
             timers_pending: 0,
+            provider_models: None,
             needs_terminal_restore: false,
             needs_full_redraw: false,
             background: background_stats::BackgroundCounters::default(),

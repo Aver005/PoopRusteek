@@ -482,7 +482,16 @@ impl crate::app::App {
     /// Фоновая дозагрузка списков моделей. Тихо на успехе — это служебная
     /// работа; отказ показываем строкой, иначе мёртвый эндпоинт молчит.
     pub(crate) fn on_provider_models_refreshed(&mut self, summary: String, failed: usize) {
-        self.state.status_message = summary.clone();
+        // Сводка живёт в панели; в строку состояния — только отказ.
+        self.state.provider_models = Some(
+            summary
+                .strip_prefix("provider models: ")
+                .unwrap_or(&summary)
+                .to_string(),
+        );
+        if failed > 0 {
+            self.state.status_message = summary.clone();
+        }
         // На пустом чате заметка убрала бы главную: хватит строки статуса.
         if failed > 0 && !self.state.focused().messages.is_empty() {
             self.state

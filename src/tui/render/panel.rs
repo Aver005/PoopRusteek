@@ -1,7 +1,7 @@
 //! Правая панель чата: всегда одной ширины ([`SIDEBAR_WIDTH`]), на всю высоту
-//! между шапкой и подвалом. Секции: «Now» (работа и очередь), «Context» (окно,
-//! GOAL, ошибки), «Accounts» (кто отвечает и лимиты), «Tools» (MCP, скиллы).
-//! Секция без данных не рисуется.
+//! между шапкой и подвалом. Секции: «Now» (работа, постоянной высоты), «Context»
+//! (окно, GOAL, ошибки), «Accounts» (кто отвечает, лимиты, модели), «Tools» (MCP,
+//! скиллы), «Turn» (шаги и правленые файлы хода, внизу: растёт, ничего не сдвигая).
 
 use super::accounts::{gauge_bar, gauge_cells, mark_glyph, tone_color};
 use super::dock::{self, DockModel};
@@ -19,12 +19,17 @@ use ratatui::widgets::{Block, Paragraph};
 
 /// Отступ содержимого от разделителя и от правого края окна.
 const PAD: u16 = 1;
-/// Клеток в шкале окна контекста и в шкале лимита аккаунта.
-const CONTEXT_CELLS: usize = 16;
+/// Клеток в шкале лимита аккаунта.
 const LIMIT_CELLS: usize = 8;
+/// Строк под заголовком «Now» — всегда столько, есть работа или нет.
+const NOW_ROWS: usize = 5;
+/// Из них — под суб-агентов, очередь и фон.
+const EXTRA_ROWS: usize = 2;
+/// Файлов хода, перечисленных поимённо.
+const SHOWN_FILES: usize = 6;
 /// Сколько MCP-серверов перечисляем поимённо.
 const SHOWN_SERVERS: usize = 6;
-/// Место под « 83%» справа от шкалы контекста.
+/// Место под « 100%» справа от шкалы контекста.
 const PERCENT_COLS: usize = 5;
 /// Сколько символов текста ошибки берём до урезания по клеткам.
 const ERROR_PREVIEW_CHARS: usize = 200;
@@ -41,6 +46,7 @@ pub(super) fn panel_lines(
         context_section(state, config, width, theme),
         accounts_section(state, config, width, theme),
         tools_section(state, config, width, theme),
+        turn_section(state, width, theme),
     ];
     let mut lines = Vec::new();
     for (title, body) in sections.into_iter().flatten() {
@@ -95,48 +101,119 @@ fn dim(theme: &Theme) -> Style {
     Style::default().fg(theme.text_dim)
 }
 
-/// Что делается сейчас: ход, суб-агенты, очередь, фон и таймеры.
+/// Что делается сейчас. Высота постоянная ([`NOW_ROWS`]): строки появляются и
+/// пропадают каждый шаг, и без этого всё ниже прыгало.
 fn now_section(state: &AppState, width: usize, theme: &Theme) -> Section {
     let model: DockModel = dock::model(state);
-    let mut body = Vec::new();
-    if let Some(main) = &model.main {
-        body.push(split_line(
-            vec![
-                Span::styled(
-                    format!("{} ", glyphs::get().spin(main.tick)),
-                    Style::default().fg(theme.warning),
-                ),
-                Span::styled(dock::tool_text(&main.tool).0, Style::default().fg(theme.fg)),
-            ],
-            vec![Span::styled(dock::clock(main.elapsed_secs), dim(theme))],
-            width,
-        ));
-        // Под строкой — суть вызова и скорость: при открытой панели дока нет.
-        let (_, summary) = dock::tool_text(&main.tool);
-        if !summary.is_empty() {
-            body.push(Line::from(Span::styled(
-                format!("  {}", truncate(&summary, width.saturating_sub(2))),
-                Style::default().fg(theme.text_soft),
-            )));
+    let generation = &state.focused().generation;
+    let blank = || Line::default();
+    let mut rows: Vec<Line<'static>> = Vec::with_capacity(NOW_ROWS);
+
+    // 1–2: действие и часы, под ним суть вызова.
+    match &model.main {
+        Some(main) => {
+            let (name, summary) = dock::tool_text(&main.tool);
+            rows.push(split_line(
+                vec![
+                    Span::styled(
+                        format!("{} ", glyphs::get().spin(main.tick)),
+                        Style::default().fg(theme.warning),
+                    ),
+                    Span::styled(name, Style::default().fg(theme.fg)),
+                ],
+                vec![Span::styled(dock::clock(main.elapsed_secs), dim(theme))],
+                width,
+            ));
+            rows.push(if summary.is_empty() {
+                blank()
+            } else {
+                Line::from(Span::styled(
+                    format!("  {}", truncate(&summary, width.saturating_sub(2))),
+                    Style::default().fg(theme.text_soft),
+                ))
+            });
         }
-        if main.tokens > 0 {
+        None => {
+            rows.push(Line::from(Span::styled("idle", dim(theme))));
+            rows.push(blank());
+        }
+    }
+
+    // 3–4: суб-агенты, ждущие сообщения, фон — сколько влезет в две строки.
+    let mut extra = extra_rows(state, &model, width, theme);
+    if extra.len() > EXTRA_ROWS {
+        let hidden = extra.len() - (EXTRA_ROWS - 1);
+        extra.truncate(EXTRA_ROWS - 1);
+        extra.push(Line::from(Span::styled(
+            format!("  +{hidden} more"),
+            dim(theme),
+        )));
+    }
+    extra.resize_with(EXTRA_ROWS, blank);
+    rows.extend(extra);
+
+    // 5: скорость — всегда в последней строке; без хода — итог прошлого.
+    rows.push(match &model.main {
+        Some(main) if main.tokens > 0 => {
             let mut speed = format!("  {} tok", dock::compact_count(main.tokens));
             if main.tokens_per_sec > 0 {
                 speed.push_str(&format!(" \u{00B7} {} t/s", main.tokens_per_sec));
             }
-            body.push(Line::from(Span::styled(speed, dim(theme))));
+            Line::from(Span::styled(speed, dim(theme)))
         }
-    }
-    let last = model.children.len().saturating_sub(1);
-    for (index, child) in model.children.iter().enumerate() {
-        let branch = if index == last && model.hidden_agents == 0 {
-            "\u{2514} "
-        } else {
-            "\u{251C} "
-        };
-        body.push(split_line(
+        None if generation.last_tokens > 0 => Line::from(Span::styled(
+            format!(
+                "  last {} tok \u{00B7} {:.1}s",
+                dock::compact_count(generation.last_tokens),
+                generation.last_duration_secs
+            ),
+            dim(theme),
+        )),
+        _ => blank(),
+    });
+    Some(("Now", rows))
+}
+
+/// Всё, что идёт рядом с ходом: вклинившиеся сообщения, очередь, суб-агенты, фон.
+fn extra_rows(
+    state: &AppState,
+    model: &DockModel,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    if let Some((count, next)) = &model.steer {
+        rows.push(split_line(
             vec![
-                Span::styled(branch, Style::default().fg(theme.border)),
+                Span::styled(
+                    format!("next step {count} \u{00B7} "),
+                    Style::default().fg(theme.accent),
+                ),
+                Span::styled(next.clone(), dim(theme)),
+            ],
+            Vec::new(),
+            width,
+        ));
+    }
+    if let Some((count, next, paused)) = &model.queue {
+        let lead = if *paused {
+            format!("queue {count} paused \u{00B7} ")
+        } else {
+            format!("queue {count} \u{00B7} ")
+        };
+        rows.push(split_line(
+            vec![
+                Span::styled(lead, Style::default().fg(theme.accent)),
+                Span::styled(next.clone(), dim(theme)),
+            ],
+            Vec::new(),
+            width,
+        ));
+    }
+    for child in &model.children {
+        rows.push(split_line(
+            vec![
+                Span::styled("\u{251C} ", Style::default().fg(theme.border)),
                 Span::styled(child.label.clone(), Style::default().fg(theme.text_soft)),
             ],
             vec![Span::styled(
@@ -147,56 +224,50 @@ fn now_section(state: &AppState, width: usize, theme: &Theme) -> Section {
         ));
     }
     if model.hidden_agents > 0 {
-        body.push(Line::from(Span::styled(
+        rows.push(Line::from(Span::styled(
             format!("\u{2514} +{} more agents", model.hidden_agents),
             dim(theme),
         )));
     }
-    if let Some((count, next, paused)) = &model.queue {
-        let lead = if *paused {
-            format!("queue {count} paused \u{00B7} ")
-        } else {
-            format!("queue {count} \u{00B7} ")
-        };
-        body.push(split_line(
-            vec![
-                Span::styled(lead, Style::default().fg(theme.accent)),
-                Span::styled(next.clone(), dim(theme)),
-            ],
-            Vec::new(),
-            width,
-        ));
-    }
-    let mut extra = Vec::new();
+    let mut background = Vec::new();
     if state.background.total > 0 {
-        extra.push(format!("bg {}", state.background.total));
+        background.push(format!("bg {}", state.background.total));
     }
     if state.timers_pending > 0 {
-        extra.push(format!("timers {}", state.timers_pending));
+        background.push(format!("timers {}", state.timers_pending));
     }
-    if !extra.is_empty() {
-        body.push(Line::from(Span::styled(
-            extra.join(" \u{00B7} "),
+    if !background.is_empty() {
+        rows.push(Line::from(Span::styled(
+            background.join(" \u{00B7} "),
             dim(theme),
         )));
     }
-    (!body.is_empty()).then_some(("Now", body))
+    rows
 }
 
-/// Окно контекста, GOAL и ошибки.
+/// Окно контекста, GOAL и ошибки. Шкала — до правого края, процент — в постоянных
+/// четырёх знаках: при 1% и 100% шкала одной длины.
 fn context_section(state: &AppState, config: &Config, width: usize, theme: &Theme) -> Section {
     let mut body = Vec::new();
     let budget = crate::context::spec::budget_from_config(config, state.provider_context_window);
     match budget.snapshot(state.focused().context_used) {
         Some(snapshot) => {
             let pct = f32::from(snapshot.percent_used());
-            let cells = CONTEXT_CELLS.min(width.saturating_sub(PERCENT_COLS));
+            let cells = width.saturating_sub(PERCENT_COLS).max(1);
             let mut spans = gauge_bar(pct, cells, glyphs::get().gauge_full, theme.accent, theme);
             spans.push(Span::styled(
-                format!(" {}%", snapshot.percent_used()),
+                format!(" {:>3}%", snapshot.percent_used()),
                 dim(theme),
             ));
             body.push(Line::from(spans));
+            body.push(Line::from(Span::styled(
+                format!(
+                    "{}k / {}k tok",
+                    snapshot.used.div_ceil(1_000),
+                    snapshot.usable.div_ceil(1_000)
+                ),
+                dim(theme),
+            )));
         }
         None => body.push(Line::from(Span::styled("window size unknown", dim(theme)))),
     }
@@ -243,7 +314,9 @@ fn accounts_section(state: &AppState, config: &Config, width: usize, theme: &The
             vec![Span::styled(config.active_model().to_string(), dim(theme))],
             width,
         );
-        return Some(("Accounts", vec![line]));
+        let mut body = vec![line];
+        body.extend(models_line(state, width, theme));
+        return Some(("Accounts", body));
     }
     let body = rows
         .iter()
@@ -274,8 +347,112 @@ fn accounts_section(state: &AppState, config: &Config, width: usize, theme: &The
                 ),
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let mut body = body;
+    body.extend(models_line(state, width, theme));
     Some(("Accounts", body))
+}
+
+/// Сколько моделей знает каждый провайдер — сводка последней дозагрузки.
+fn models_line(state: &AppState, width: usize, theme: &Theme) -> Option<Line<'static>> {
+    let models = state.provider_models.as_deref()?;
+    Some(Line::from(Span::styled(
+        truncate(&format!("models: {models}"), width),
+        dim(theme),
+    )))
+}
+
+/// Ход с последнего сообщения человека: шаги, вызовы, провалы и файлы,
+/// изменённые `write`/`edit`. Правку через оболочку отсюда не видно.
+fn turn_section(state: &AppState, width: usize, theme: &Theme) -> Section {
+    use crate::provider::Role;
+    let messages = &state.focused().messages;
+    let start = messages
+        .iter()
+        .rposition(|m| m.role == Role::User && !m.ui_only)?;
+    let turn = &messages[start + 1..];
+    let steps = turn.iter().filter(|m| m.role == Role::Assistant).count();
+    let tools: Vec<_> = turn.iter().filter(|m| m.role == Role::Tool).collect();
+    let failed = tools.iter().filter(|m| m.tool_error).count();
+    let mut files: Vec<&str> = Vec::new();
+    for message in &tools {
+        let writes = matches!(message.name.as_deref(), Some("write" | "edit"));
+        if writes
+            && !message.tool_error
+            && let Some(path) = message.call_summary.as_deref()
+            && !files.contains(&path)
+        {
+            files.push(path);
+        }
+    }
+    let mut body = vec![split_line(
+        vec![Span::styled(
+            format!(
+                "{} \u{00B7} {}",
+                plural(steps, "step"),
+                plural(tools.len(), "tool")
+            ),
+            Style::default().fg(theme.text_soft),
+        )],
+        if failed > 0 {
+            vec![Span::styled(
+                format!("{} {failed}", glyphs::get().cross),
+                Style::default().fg(theme.error),
+            )]
+        } else {
+            Vec::new()
+        },
+        width,
+    )];
+    if !files.is_empty() {
+        body.push(Line::from(Span::styled(
+            format!("edited {}", files.len()),
+            dim(theme),
+        )));
+        // Свежие правки — сверху; у длинного пути видно его конец, то есть имя файла.
+        for path in files.iter().rev().take(SHOWN_FILES) {
+            body.push(Line::from(Span::styled(
+                format!("  {}", tail_fit(path, width.saturating_sub(2))),
+                Style::default().fg(theme.text_soft),
+            )));
+        }
+        if files.len() > SHOWN_FILES {
+            body.push(Line::from(Span::styled(
+                format!("  +{} more", files.len() - SHOWN_FILES),
+                dim(theme),
+            )));
+        }
+    }
+    Some(("Turn", body))
+}
+
+/// «1 step», «3 steps».
+fn plural(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// Конец строки в `max` клеток с многоточием спереди: у пути важно имя файла.
+fn tail_fit(text: &str, max: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    if text.width() <= max {
+        return text.to_string();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1;
+    for ch in text.chars().rev() {
+        let cw = UnicodeWidthStr::width(ch.to_string().as_str()).max(1);
+        if used + cw > max {
+            break;
+        }
+        kept.push(ch);
+        used += cw;
+    }
+    kept.reverse();
+    format!("\u{2026}{}", kept.into_iter().collect::<String>())
 }
 
 /// MCP-серверы и включённые скиллы.
@@ -363,18 +540,108 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_idle_chat_has_no_now_section() {
-        let theme = Theme::default_dark();
-        let config = Config::default();
-        let state = AppState::new(Conversation::fresh_main(None));
-        let text: Vec<String> = panel_lines(&state, &config, 29, &theme)
+    fn texts(state: &AppState, config: &Config) -> Vec<String> {
+        panel_lines(state, config, 29, &Theme::default_dark())
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
-            .collect();
-        assert!(!text.iter().any(|l| l == "Now"), "{text:?}");
-        assert!(text.iter().any(|l| l == "Context"));
-        assert!(text.iter().any(|l| l == "Accounts"));
+            .collect()
+    }
+
+    /// Строк «Now» — всегда столько же: ход, инструмент с сутью, очередь, простой.
+    #[test]
+    fn the_now_block_keeps_its_height_whatever_happens() {
+        let config = Config::default();
+        let height = |state: &AppState| {
+            let text = texts(state, &config);
+            let now = text.iter().position(|l| l == "Now").expect("Now");
+            let context = text.iter().position(|l| l == "Context").expect("Context");
+            context - now
+        };
+        let mut state = AppState::new(Conversation::fresh_main(None));
+        let idle = height(&state);
+        assert!(texts(&state, &config).iter().any(|l| l == "idle"));
+        state.focused_mut().generation.active = true;
+        assert_eq!(height(&state), idle, "thinking");
+        state.focused_mut().current_tool = Some(crate::app::conversation::ToolRun {
+            name: "bash".to_string(),
+            summary: "cargo test".to_string(),
+            started: std::time::Instant::now(),
+        });
+        state
+            .focused_mut()
+            .generation
+            .record_speed(1800, 20.0, false);
+        for n in 0..4 {
+            state
+                .focused_mut()
+                .queued
+                .push_back(crate::app::conversation::QueuedMessage {
+                    text: format!("queued {n}"),
+                    chips: Vec::new(),
+                    named: Vec::new(),
+                });
+        }
+        state.background.total = 2;
+        assert_eq!(height(&state), idle, "a tool, a queue and background jobs");
+        assert_eq!(idle, NOW_ROWS + 2, "title, the rows and a blank line");
+    }
+
+    /// Шкала одной длины при 1% и 100%, под ней — числа окна.
+    #[test]
+    fn the_context_bar_does_not_change_length_with_the_percent() {
+        let config = Config::default();
+        let mut state = AppState::new(Conversation::fresh_main(None));
+        state.provider_context_window = crate::provider::ContextWindow::probed(100_000);
+        let bar = |state: &AppState| {
+            let text = texts(state, &config);
+            let at = text.iter().position(|l| l == "Context").expect("Context");
+            (text[at + 1].clone(), text[at + 2].clone())
+        };
+        state.focused_mut().context_used = 500;
+        let (low, numbers) = bar(&state);
+        state.focused_mut().context_used = 10_000_000;
+        let (high, _) = bar(&state);
+        let width = |s: &str| unicode_width::UnicodeWidthStr::width(s);
+        assert_eq!(width(&low), width(&high), "{low:?} vs {high:?}");
+        assert_eq!(width(&low), 29, "to the right edge");
+        assert!(
+            numbers.ends_with("k tok") && numbers.contains(" / "),
+            "{numbers}"
+        );
+    }
+
+    /// Ход: шаги, вызовы, провалы и правленые файлы — свежие сверху, без повторов.
+    #[test]
+    fn the_turn_section_counts_steps_and_edited_files() {
+        let config = Config::default();
+        let mut state = AppState::new(Conversation::fresh_main(None));
+        let tool = |name: &str, path: &str, error: bool| {
+            let mut message = ChatMessage::tool_with_display("id", name, "ok", "ok", error);
+            message.call_summary = Some(path.to_string());
+            message
+        };
+        let messages = &mut state.focused_mut().messages;
+        messages.push(ChatMessage::user("fix it"));
+        for (name, path, error) in [
+            ("read_file", "src/a.rs", false),
+            ("edit", "src/a.rs", false),
+            ("write", "src/b.rs", false),
+            ("edit", "src/a.rs", false),
+            ("edit", "src/c.rs", true),
+        ] {
+            messages.push(ChatMessage::assistant(""));
+            messages.push(tool(name, path, error));
+        }
+        let text = texts(&state, &config);
+        let at = text.iter().position(|l| l == "Turn").expect("Turn");
+        assert!(
+            text[at + 1].starts_with("5 steps \u{00B7} 5 tools"),
+            "{text:?}"
+        );
+        assert!(text[at + 1].ends_with(&format!("{} 1", glyphs::get().cross)));
+        assert_eq!(text[at + 2], "edited 2");
+        assert_eq!(text[at + 3], "  src/b.rs");
+        assert_eq!(text[at + 4], "  src/a.rs");
     }
 
     #[test]
